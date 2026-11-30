@@ -373,8 +373,9 @@ async function reconcileAttemptedLeads(leadIds, { calls = Call, leads = Lead } =
   return corrected;
 }
 
-async function progress(ids, date = dubaiDay(), now = new Date()) {
-  const [queues, counts] = await Promise.all([
+async function progress(staff, date, now = new Date()) {
+  const ids = staff.map(agent => agent._id);
+  const [queues, counts, pickups] = await Promise.all([
     Lead.aggregate([
       { $match: { assignedTo: { $in: ids }, ...readyFilter(now) } },
       { $group: { _id: "$assignedTo", ready: { $sum: 1 } } },
@@ -384,19 +385,27 @@ async function progress(ids, date = dubaiDay(), now = new Date()) {
       { $group: {
         _id: "$agent",
         verified: { $sum: { $cond: [{ $and: [{ $in: ["$kind", ["hashmi", "indiavoice"]] }, "$attempted"] }, 1, 0] } },
-        connected: { $sum: { $cond: [{ $and: [{ $in: ["$kind", ["hashmi", "indiavoice"]] }, "$connected"] }, 1, 0] } },
+        kinds: { $addToSet: "$kind" },
         logged: { $sum: { $cond: [{ $eq: ["$kind", "outcome"] }, 1, 0] } },
         lastActivityAt: { $max: "$occurredAt" },
         talkSeconds: { $sum: { $cond: [{ $in: ["$kind", ["hashmi", "indiavoice"]] }, "$talkSeconds", 0] } },
       } },
     ]),
+    confirmedCounts(date.start, date.end, ids),
   ]);
   const byQueue = new Map(queues.map(item => [String(item._id), item.ready]));
   const byCall = new Map(counts.map(item => [String(item._id), item]));
-  return new Map(ids.map(id => {
-    const key = String(id);
-    const { verified = 0, connected = 0, logged = 0, talkSeconds = 0, lastActivityAt = null } = byCall.get(key) || {};
-    return [key, { ready: byQueue.get(key) || 0, verified, connected, logged, talkSeconds, lastActivityAt }];
+  const byPickup = new Map(pickups.map(row => [String(row._id.agent), row]));
+  return new Map(staff.map(agent => {
+    const key = String(agent._id);
+    const { verified = 0, kinds = [], logged = 0, talkSeconds = 0, lastActivityAt = null } = byCall.get(key) || {};
+    const { unique = 0, repeats = 0, unresolved = 0 } = byPickup.get(key) || {};
+    const dialer = agent.crmIndiaVoiceDeskphone && !agent.crmHashmiAgentId ? "9ance" : "hashmi";
+    const dialerMapped = hashmiAgentPattern.test(agent.crmHashmiAgentId || "") ||
+      Boolean(indiaVoiceConfigured() && agent.crmIndiaVoiceDeskphone && agent.crmIndiaVoiceAgentNumber);
+    const providerReported = kinds.includes(dialer === "9ance" ? "indiavoice" : "hashmi");
+    return [key, { ready: byQueue.get(key) || 0, verified, connected: unique + repeats + unresolved,
+      uniqueConnected: unique, logged, talkSeconds, lastActivityAt, dialer, dialerMapped, providerReported }];
   }));
 }
 
@@ -454,14 +463,13 @@ async function overview(principal, day) {
   const staff = team ? await activeStaff() : await Staff.find(staffFilter).where("_id").equals(principal.id)
     .select("_id fullName crmHashmiAgentId crmIndiaVoiceDeskphone crmIndiaVoiceAgentNumber crmIndiaVoiceSipUser crmIndiaVoiceExtension").lean();
   const ids = staff.map(agent => agent._id);
-  const [stats, bank, pending, followUps, pickups, shifts] = await Promise.all([
-    progress(staff.map(agent => agent._id), date),
+  const [stats, bank, pending, followUps, shifts] = await Promise.all([
+    progress(staff, date),
     team ? Lead.countDocuments(bankFilter) : null,
     team ? Lead.countDocuments({ assignmentPending: true, ...contactable }) : null,
     team ? countFollowUps(ids, date, new Date()) : [],
-    confirmedCounts(date.start, date.end, ids), attendance.report(ids, date),
+    attendance.report(ids, date),
   ]);
-  const unique = new Map(pickups.map(row => [String(row._id.agent), row.unique]));
   const due = new Map(followUps.map(row => [String(row._id), row]));
   return {
     day: date.day,
@@ -473,11 +481,9 @@ async function overview(principal, day) {
       id: String(agent._id),
       name: agent.fullName || agent.email,
       hashmiId: owner || !team ? agent.crmHashmiAgentId || "" : "",
-      dialer: agent.crmIndiaVoiceDeskphone && !agent.crmHashmiAgentId ? "9ance" : "hashmi",
       ...(agent.crmIndiaVoiceSipUser && (owner || !team) ? { indiaVoiceSipUser: agent.crmIndiaVoiceSipUser } : {}),
       ...(owner ? { indiaVoiceDeskphone: agent.crmIndiaVoiceDeskphone || "", indiaVoiceExtension: agent.crmIndiaVoiceExtension || "", indiaVoiceAgentNumber: agent.crmIndiaVoiceAgentNumber || "" } : {}),
-      dialerMapped: hashmiAgentPattern.test(agent.crmHashmiAgentId || "") || Boolean(indiaVoiceConfigured() && agent.crmIndiaVoiceDeskphone && agent.crmIndiaVoiceAgentNumber),
-      uniqueConnected: unique.get(String(agent._id)) || 0, attendance: shifts.get(String(agent._id)) || null,
+      attendance: shifts.get(String(agent._id)) || null,
       overdue: due.get(String(agent._id))?.overdue || 0,
       ...stats.get(String(agent._id)),
     })),
@@ -496,18 +502,18 @@ function countFollowUps(ids, date, now) {
 
 async function followUpReport(now = new Date()) {
   const date = dubaiDay(undefined, now);
-  const staff = await activeStaff(true);
+  const staff = await activeStaff();
   const ids = staff.map(agent => agent._id);
-  const [stats, followUps, pickups] = await Promise.all([
-    progress(ids, date, now),
-    countFollowUps(ids, date, now), confirmedCounts(date.start, date.end, ids),
+  const [stats, followUps] = await Promise.all([
+    progress(staff, date, now),
+    countFollowUps(ids, date, now),
   ]);
   const due = new Map(followUps.map(row => [String(row._id), row]));
-  const unique = new Map(pickups.map(row => [String(row._id.agent), row.unique]));
   return { day: date.day, checkedAt: now.toISOString(), target: TARGET, agents: staff.map(agent => {
     const id = String(agent._id);
-    const { verified, logged } = stats.get(id);
-    return { name: agent.fullName || "CRM caller", verified, logged, uniqueConnected: unique.get(id) || 0, remaining: Math.max(0, TARGET - (unique.get(id) || 0)),
+    const { verified, logged, connected, uniqueConnected, dialer, dialerMapped, providerReported } = stats.get(id);
+    return { name: agent.fullName || "CRM caller", verified, logged, connected, uniqueConnected, dialer, dialerMapped, providerReported,
+      remaining: Math.max(0, TARGET - uniqueConnected),
       overdue: due.get(id)?.overdue || 0, laterToday: due.get(id)?.laterToday || 0 };
   }) };
 }
