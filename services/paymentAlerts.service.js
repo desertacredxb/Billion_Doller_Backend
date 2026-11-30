@@ -1,6 +1,7 @@
 const { randomUUID } = require("node:crypto");
 const { EventEmitter } = require("node:events");
 const Order = require("../models/Order");
+const Account = require("../models/account.model");
 const Withdrawal = require("../models/withdrawal");
 const { Alert, Cursor } = require("../models/PaymentAlert");
 
@@ -93,6 +94,17 @@ async function due() {
   return rows.map(row => ({ key: row._id }));
 }
 function validKey(key) { return typeof key === "string" && /^(deposit|withdrawal):[a-f0-9]{24}$/.test(key); }
+async function depositContact(order) {
+  const accountNo = Number(order.accountNo);
+  if (!Number.isSafeInteger(accountNo) || accountNo <= 0) return {};
+  const filter = { accountNo, accountType: "LIVE", userType: "CLIENT" };
+  if (order.account) filter._id = order.account;
+  // Older orders only have the login. Do not attribute them to a newer account with that login.
+  else if (order.createdAt) filter.createdAt = { $lte: order.createdAt };
+  else return {};
+  const account = await Account.findOne(filter).select("user").populate("user", "fullName phone").lean();
+  return { clientName: account?.user?.fullName || null, clientMobile: account?.user?.phone || null };
+}
 async function prepare(_id) {
   if (!validKey(_id)) return null;
   const now = new Date(), claim = randomUUID();
@@ -104,7 +116,7 @@ async function prepare(_id) {
   try {
     const deposit = job.type === "deposit";
     const model = deposit ? Order : Withdrawal;
-    const row = await model.findById(job.paymentId).select("orderid status amount currency cryptoSymbol provider accountNo createdAt creditedAmount lastSettlementTicket settlementAttempt.state rameeDropAt rameeGlobalLkr.amountLkrMinor rameeGlobalIdr.amountIdr floxy.localAmount").lean();
+    const row = await model.findById(job.paymentId).select("orderid status amount currency cryptoSymbol provider account accountNo createdAt creditedAmount lastSettlementTicket settlementAttempt.state rameeDropAt rameeGlobalLkr.amountLkrMinor rameeGlobalIdr.amountIdr floxy.localAmount").lean();
     let kind = classify(job.type, row, job.lastSentAt, now);
     if (kind === "deposit_drop") {
       // Recheck comparable subsequent attempts before warning that the deposit did not credit.
@@ -127,7 +139,9 @@ async function prepare(_id) {
     const [amount, currency] = amountFor(job.type, row);
     item = { source: "BDFX", kind, key: _id, claim, orderRef: row.orderid, amount, currency,
       status: deposit && row.status === "PENDING" ? "DROP" : row.status, requestedAt: row.createdAt, checkedAt: new Date(),
-      previousAlertAt: job.lastSentAt, ...(deposit && { noCreditVerified: true, retryCredited: false }) };
+      previousAlertAt: job.lastSentAt, ...(kind === "deposit_drop" && {
+        noCreditVerified: true, retryCredited: false, ...await depositContact(row),
+      }) };
   } catch (error) {
     await Alert.updateOne(key, { $unset: { claim: 1, claimedAt: 1 } }, durable);
     throw error;
