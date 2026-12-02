@@ -60,11 +60,15 @@ async function setAgent(id, input, staff = Staff) {
   }
 }
 
+function providerAgentNumber(agentNumber) {
+  return /^\+91[6-9]\d{9}$/.test(agentNumber) ? "0" + agentNumber.slice(3) : agentNumber.replace(/^\+/, "");
+}
+
 async function requestCall(phone, agent, get = axios.get, env = process.env) {
   // IndiaVoice registers Indian agent mobiles with the domestic trunk prefix.
   const agentNumber = agent.crmIndiaVoiceAgentNumber;
   const params = {
-    calling_party_a: /^\+91[6-9]\d{9}$/.test(agentNumber) ? "0" + agentNumber.slice(3) : agentNumber.replace(/^\+/, ""),
+    calling_party_a: providerAgentNumber(agentNumber),
     calling_party_b: phone.replace(/^\+/, ""),
     deskphone: agent.crmIndiaVoiceDeskphone,
     call_from_did: 1, waittime: 30,
@@ -114,14 +118,15 @@ function reportPhone(value) {
   return normalizePhone("+" + digits);
 }
 
-async function recordReport(payload, offset = process.env.BDFX_INDIAVOICE_REPORT_UTC_OFFSET) {
+async function recordReport(payload, offset = process.env.BDFX_INDIAVOICE_REPORT_UTC_OFFSET, scopedAgent) {
   if (payload?.type !== "call_report" || typeof payload.CallSid !== "string" || !callIdPattern.test(payload.CallSid)) return false;
   const occurredAt = reportDate(payload.StartTime, offset);
   const agentPhone = reportPhone(payload.SourceNumber);
   const clientPhone = reportPhone(payload.DestinationNumber);
   const end = reportDate(payload.EndTime, offset);
   if (!occurredAt || !end || end < occurredAt || !agentPhone || !clientPhone || agentPhone === clientPhone) return false;
-  const agent = await Staff.findOne({ ...staffFilter, crmIndiaVoiceAgentNumber: agentPhone }).select("_id").lean();
+  const agent = await Staff.findOne({ ...staffFilter, crmIndiaVoiceAgentNumber: agentPhone,
+    ...(scopedAgent ? { _id: scopedAgent._id, crmIndiaVoiceDeskphone: scopedAgent.crmIndiaVoiceDeskphone } : {}) }).select("_id").lean();
   if (!agent) return false;
   // Require evidence that the customer leg started. Ringing the agent alone is not an attempt.
   const customerStart = reportDate(payload.LegB_Start_time, offset);
@@ -151,4 +156,4 @@ async function recordReport(payload, offset = process.env.BDFX_INDIAVOICE_REPORT
   return true;
 }
 
-module.exports = { setAgent, requestCall, recordReport, reportAuthorized, configured: indiaVoiceConfigured };
+module.exports = { setAgent, requestCall, recordReport, reportAuthorized, providerAgentNumber, reportPhone, reportDate, configured: indiaVoiceConfigured };
