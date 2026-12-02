@@ -238,7 +238,7 @@ test("agent board and its paginated stage use the same assignment scope and clas
   await assert.rejects(listLeads(principal, { view: "board_list", stage: "invalid" }), { status: 400 });
 });
 
-test("six distinct call dispositions preserve notes and schedule requested callbacks without provider credit", async t => {
+test("distinct call dispositions preserve notes and schedule requested callbacks without provider credit", async t => {
   const eligible = { select: () => ({ lean: async () => ({}) }) };
   t.mock.method(Lead, "findOne", () => eligible);
   t.mock.method(Call.collection, "createIndex", async () => {});
@@ -249,7 +249,7 @@ test("six distinct call dispositions preserve notes and schedule requested callb
     return update.$setOnInsert;
   } }));
   const write = t.mock.method(Lead, "updateOne", async () => ({ matchedCount: 1 }));
-  for (const outcome of ["ringing_but_no_response", "switched_off", "not_reachable", "call_back", "follow_up", "number_forwarded_to_voicemail"]) {
+  for (const outcome of ["ringing_but_no_response", "switched_off", "not_reachable", "call_back", "follow_up", "number_forwarded_to_voicemail", "account_registered"]) {
     const scheduled = ["call_back", "follow_up"].includes(outcome);
     const body = { outcome, note: "Test feedback", requestId: require("node:crypto").randomUUID() };
     if (scheduled) {
@@ -260,6 +260,8 @@ test("six distinct call dispositions preserve notes and schedule requested callb
     const result = await recordOutcome({ id: agent }, leadId, body);
     assert.equal(result.status, scheduled ? "follow_up" : "worked");
     const saved = write.mock.calls.at(-1).arguments[1].$set;
+    assert.equal(Object.hasOwn(saved, "registeredAt"), false);
+    assert.equal(Object.hasOwn(saved, "accountOpened"), false);
     assert.equal(saved.lastOutcome, outcome);
     assert.equal(saved.lastNote, body.note);
     assert.equal(saved.followUpAt?.toISOString() || null, body.followUpAt || null);
