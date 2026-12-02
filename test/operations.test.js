@@ -94,3 +94,31 @@ test("operational reports, activity history and onboarding status require authen
     for (const path of ["overview", "report", "report/details", "audit", "onboarding"]) assert.equal((await fetch(`http://127.0.0.1:${server.address().port}/api/operations/${path}`)).status, 401);
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
+
+test("live trading IDs scope report payment counts, queues and matching detail lists", async () => {
+  const scope = { accountNo: { $in: ["10001"] } };
+  const accounts = {
+    find(filter) {
+      assert.deepEqual(filter, { accountType: "LIVE", userType: "CLIENT", currency: "USD" });
+      return { select() { return this; }, lean: async () => [{ accountNo: 10001 }] };
+    },
+    countDocuments: async filter => { assert.equal(filter.accountType, "LIVE"); return 1; },
+  };
+  const match = filter => { assert.deepEqual(filter.accountNo, scope.accountNo); return true; };
+  const payments = {
+    aggregate: async pipeline => { match(pipeline[0].$match); return []; },
+    countDocuments: async filter => { match(filter); return 0; },
+    find(filter) { match(filter); return { select() { return this; }, sort() { return this; }, skip() { return this; },
+      limit() { return this; }, populate() { return this; }, lean: async () => [] }; },
+  };
+  const records = { countDocuments: async () => 0, aggregate: async () => [] };
+  const ctl = createController({ accounts, users: records, orders: payments, withdrawals: payments, tickets: records, ibs: records, enquiries: records });
+  const principal = { adminRole: "owner" }, query = { from: "2026-12-02", to: "2026-12-02" };
+  await ctl.report({ principal, query }, response(), assert.fail);
+  await ctl.overview({ principal }, response(), assert.fail);
+  for (const [group, metric] of [["queue", "pendingPayouts"], ["period", "depositOrders"], ["period", "payoutRequests"]]) {
+    const res = response();
+    await ctl.reportDetails({ principal, query: { ...query, group, metric } }, res, assert.fail);
+    assert.equal(res.data.total, 0);
+  }
+});
