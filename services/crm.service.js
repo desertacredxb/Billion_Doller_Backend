@@ -23,6 +23,7 @@ const hashmiAgentPattern = /^[1-9]\d{0,11}$/;
 const contactable = { lastOutcome: { $ne: "do_not_call" } };
 const unworkedFilter = { status: "new", accountOpened: { $ne: true } };
 const unassignedFilter = { assignedTo: null, assignmentPending: false, ...unworkedFilter, ...contactable };
+const pendingCallFilter = { ...unworkedFilter, assignedTo: { $ne: null }, lastOutcome: { $in: [null, ""] }, followUpAt: null };
 const registeredLeadFilter = { registeredAt: { $type: "date" } };
 const bankFilter = { ...unassignedFilter, manualDistributionOnly: { $ne: true } };
 const objectIdPattern = /^[a-f\d]{24}$/i;
@@ -457,25 +458,32 @@ async function distribute() {
   }
 }
 
-async function dataBankCounts() {
-  const [counts] = await Lead.aggregate([{ $facet: {
+async function dataBankCounts(assignedTo = null) {
+  const facets = {
     remarks: [{ $group: { _id: { $ifNull: ["$lastOutcome", ""] }, count: { $sum: 1 } } }],
-    stock: [
+    registrations: [{ $match: registeredLeadFilter }, { $count: "count" }],
+  };
+  const pipeline = [];
+  if (assignedTo) {
+    pipeline.push({ $match: { assignedTo } });
+    facets.pendingCalls = [{ $match: pendingCallFilter }, { $count: "count" }];
+  } else {
+    facets.stock = [
       { $match: unassignedFilter },
       { $group: { _id: null, available: { $sum: 1 }, reserved: { $sum: { $cond: [{ $eq: ["$manualDistributionOnly", true] }, 1, 0] } } } },
-    ],
-    registrations: [{ $match: registeredLeadFilter }, { $count: "count" }],
-  } }]);
+    ];
+  }
+  const [counts] = await Lead.aggregate([...pipeline, { $facet: facets }]);
   const byRemark = new Map(counts.remarks.map(row => [row._id, row.count]));
-  const { available = 0, reserved = 0 } = counts.stock[0] || {};
-  return {
+  const summary = {
     total: counts.remarks.reduce((sum, row) => sum + row.count, 0),
-    available,
-    autoAvailable: available - reserved,
     remarks: Object.fromEntries(OUTCOMES.map(outcome => [outcome, byRemark.get(outcome) || 0])),
     withoutRemark: byRemark.get("") || 0,
     websiteRegistrations: counts.registrations[0]?.count || 0,
   };
+  if (assignedTo) return { ...summary, pendingToCall: counts.pendingCalls[0]?.count || 0 };
+  const { available = 0, reserved = 0 } = counts.stock[0] || {};
+  return { ...summary, available, autoAvailable: available - reserved };
 }
 
 async function overview(principal, day) {
@@ -487,7 +495,7 @@ async function overview(principal, day) {
   const ids = staff.map(agent => agent._id);
   const [stats, bank, pending, followUps, shifts] = await Promise.all([
     progress(staff, date),
-    team ? dataBankCounts() : null,
+    dataBankCounts(team ? null : asId(principal.id)),
     team ? Lead.countDocuments({ assignmentPending: true, ...contactable }) : null,
     team ? countFollowUps(ids, date, new Date()) : [],
     attendance.report(ids, date),
@@ -498,7 +506,8 @@ async function overview(principal, day) {
     target: TARGET,
     owner,
     bank: bank?.autoAvailable ?? null,
-    dataBank: bank,
+    dataBank: team ? bank : null,
+    myDataBank: team ? null : bank,
     pending,
     agents: staff.map(agent => ({
       id: String(agent._id),
@@ -601,6 +610,7 @@ async function listLeads(principal, query) {
     awaiting_outcome: { status: "worked", lastOutcome: null },
     queue: { assignedTo: { $ne: null }, ...readyFilter(new Date()) },
     unassigned: unassignedFilter,
+    pending_to_call: pendingCallFilter,
     follow_ups: { status: "follow_up" },
     interested: { lastOutcome: "qualified", status: { $ne: "closed" }, accountOpened: { $ne: true } },
     account_opened: { accountOpened: true },

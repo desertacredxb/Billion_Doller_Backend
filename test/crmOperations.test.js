@@ -75,3 +75,52 @@ test("distribution rejects duplicate seats and invalid totals before reserving s
   assert.throws(() => validate({ ...body, agents: body.agents.concat(body.agents) }), { status: 400 });
   assert.throws(() => validate({ ...body, quantity: -1 }), { status: 400 });
 });
+
+test("staff stock, pending calls and remark lists use the signed-in caller's assignment", async t => {
+  const { overview, listLeads } = require("../services/crm.service");
+  const Staff = require("../models/AdminAccount");
+  const Lead = require("../models/CrmLead");
+  const Call = require("../models/CrmCall");
+  const attendance = require("../services/crmAttendance.service");
+  const first = "000000000000000000000001";
+  const second = "000000000000000000000002";
+  const observers = [{ id: first, count: 3 }, { id: second, count: 1 }];
+  const query = { where() { return this; }, equals() { return this; }, select() { return this; }, sort() { return this; },
+    skip() { return this; }, limit() { return this; }, lean: async () => [] };
+  t.mock.method(Staff, "find", () => query);
+  t.mock.method(Call, "aggregate", async () => []);
+  t.mock.method(attendance, "report", async () => new Map());
+  let signedIn, pendingFilter, expectedFilter;
+  t.mock.method(Lead, "aggregate", async pipeline => {
+    const facet = pipeline.at(-1).$facet;
+    if (!facet) return [];
+    assert.deepEqual(Object.keys(pipeline[0].$match), ["assignedTo"]);
+    assert.equal(String(pipeline[0].$match.assignedTo), signedIn.id);
+    assert.equal(facet.stock, undefined);
+    pendingFilter = facet.pendingCalls[0].$match;
+    assert.deepEqual(pendingFilter, { status: "new", accountOpened: { $ne: true }, assignedTo: { $ne: null }, lastOutcome: { $in: [null, ""] }, followUpAt: null });
+    return [{ remarks: [{ _id: "", count: signedIn.count }], pendingCalls: [{ count: 1 }], registrations: [] }];
+  });
+  function checkList(filter) {
+    assert.equal(String(filter.$and[0].assignedTo), signedIn.id);
+    if (expectedFilter) assert.deepEqual(filter.$and.at(-1), expectedFilter);
+  }
+  t.mock.method(Lead, "find", filter => { checkList(filter); return query; });
+  t.mock.method(Lead, "countDocuments", async filter => { checkList(filter); return 0; });
+  for (signedIn of observers) {
+    const principal = { id: signedIn.id, adminRole: "manager", permissions: ["crm", "crm_team", "crm_view"] };
+    const report = await overview(principal, "2026-12-01");
+    assert.equal(report.dataBank, null);
+    assert.equal(report.bank, null);
+    assert.equal(report.pending, null);
+    assert.equal(report.myDataBank.total, signedIn.count);
+    assert.equal(report.myDataBank.pendingToCall, 1);
+    assert.equal(report.myDataBank.withoutRemark, signedIn.count);
+    assert.equal(Object.hasOwn(report.myDataBank, "available"), false);
+    for (const [view, filter] of [["leads", null], ["pending_to_call", pendingFilter], ["outcome_no_answer", { lastOutcome: "no_answer" }],
+      ["without_remark", { lastOutcome: { $in: [null, ""] } }], ["registrations", { registeredAt: { $type: "date" } }]]) {
+      expectedFilter = filter;
+      await listLeads(principal, { view, agent: signedIn.id === first ? second : first });
+    }
+  }
+});
