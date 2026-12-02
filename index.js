@@ -113,6 +113,7 @@ const startServer = async () => {
   require("./services/emailMarketing.service").start();
   require("./services/crmRegistrationIntake.service").start();
   require("./services/crmHashmiSync.service").start();
+  require("./services/crmIndiaVoiceSync.service").start();
   require("./controllers/veriffController").startApprovalReconciliation();
 };
 

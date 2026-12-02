@@ -1,0 +1,51 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { createSync, callReport } = require("../services/crmIndiaVoiceSync.service");
+const agent = { _id: "agent-1", crmIndiaVoiceAgentNumber: "+919876543210", crmIndiaVoiceDeskphone: "*12345" };
+const offset = "+05:30";
+const now = Date.parse("2026-02-03T12:00:00Z");
+const row = { sid_id: "1770100000.0123456", deskphone: "12345", member_num: "09876543210", caller_num: "12025550101",
+  callresult: "Click-to-call", callstatus: "ANSWER", startdatetime: "2026-02-03 13:20:00", enddatetime: "2026-02-03 13:20:45",
+  LegB_Start_time: "2026-02-03 13:20:03", LegB_Picked_time: "2026-02-03 13:20:15" };
+
+test("report uses the precise provider SID and customer pickup for the assigned outbound line", () => {
+  const r = callReport(row, agent, offset, now);
+  assert.equal(r.CallSid, row.sid_id);
+  assert.equal(callReport({ ...row, sid_id: "12345678" }, agent, offset, now).CallSid, "12345678");
+  assert.equal(r.DestinationNumber, row.caller_num);
+  assert.equal(r.LegB_Picked_time, row.LegB_Picked_time);
+  for (const invalid of [{ member_num: "09876543211" }, { deskphone: "12346" }, { callresult: "No Answer" },
+    { callstatus: "CANCEL-agent" }, { LegB_Picked_time: "0000-00-00 00:00:00" }, { sid_id: 1770100000.123 },
+    { enddatetime: "2026-02-12 14:00:00" }]) assert.equal(callReport({ ...row, ...invalid }, agent, offset, now), null);
+  assert.equal(callReport({ ...row, callstatus: "CANCEL-customer", LegB_Picked_time: "0000-00-00 00:00:00" },
+    agent, offset, now).LegB_Picked_time, "");
+});
+
+test("polls mapped numbers, paginates backfill, retries failed writes and shares webhook event IDs", async () => {
+  const env = { BDFX_INDIAVOICE_API_USERNAME: "test", BDFX_INDIAVOICE_API_PASSWORD: "test" };
+  const staff = { find: filter => { assert.equal(filter.enabled, true); return { select: () => ({ lean: () => [agent] }) }; } };
+  const ids = [], pages = [];
+  let fail = true;
+  const sync = createSync({ env, staff, now: () => now, log: { info() {}, warn() {} },
+    post: async (url, body, opts) => {
+      assert.match(url, /\/api_v3\/call_list_v2$/);
+      assert.equal(opts.maxRedirects, 0);
+      assert.equal(opts.fetchOptions.redirect, "error");
+      assert.equal(body.get("member_num"), "09876543210");
+      assert.equal(body.get("deskphone"), "12345");
+      const page = +body.get("current_page");
+      pages.push(page);
+      const result = page === 1 ? Array.from({ length: 25 }, (_, i) => ({ ...row, sid_id: row.sid_id + i })) : [row];
+      return { data: { type: "success", current_page: String(page), total: "26", result } };
+    },
+    save: async (r, zone, mapped) => {
+      assert.equal(zone, offset);
+      assert.equal(mapped._id, agent._id);
+      if (fail) { fail = false; throw Error("temporary"); }
+      ids.push(r.CallSid); return true;
+    } });
+  await sync.tick(); await sync.tick(); await sync.tick();
+  assert.deepEqual(pages, [1, 1, 2, 1]);
+  assert.equal(ids.length, 26);
+  assert.equal(new Set(ids).size, 26);
+});
