@@ -8,7 +8,7 @@ const Enquiry = require("../models/Enquiry");
 const AuditLog = require("../models/AuditLog");
 const { isEnabled: veriffEnabled } = require("../services/veriff.service");
 
-const { createFinanceReport, dubaiDay } = require("../services/businessFinance.service");
+const { createFinanceReport, dubaiDay, liveClients, liveTradingIds } = require("../services/businessFinance.service");
 const financeReport = createFinanceReport();
 
 const residence = { $ifNull: ["$residenceCountry", { $ifNull: ["$nationality", "Unspecified"] }] };
@@ -49,11 +49,13 @@ function createController({ users = User, accounts = Account, ibs = IB, orders =
     newEnquiries: ["enquiry", { status: "new" }],
   };
   const period = {
-    registrations: ["client", eligibleRegistration], newTradingAccounts: ["account", { accountType: "LIVE" }],
+    registrations: ["client", eligibleRegistration], newTradingAccounts: ["account", liveClients],
     ibApplications: ["ib", {}], newEnquiries: ["enquiry", {}], newTickets: ["ticket", {}],
   };
   const count = ([type, filter], extra) => definitions[type].model.countDocuments({ ...filter, ...extra });
-  const queues = async () => Object.fromEntries(await Promise.all(Object.entries(queue).map(async ([key, filter]) => [key, await count(filter)])));
+  const paymentScope = async () => ({ accountNo: { $in: await liveTradingIds(accounts) } });
+  const queues = async scope => Object.fromEntries(await Promise.all(Object.entries(queue).map(async ([key, selection]) =>
+    [key, await count(selection, selection[0] === "payout" ? scope : {})])));
   return {
     async onboarding(req, res, next) {
       try {
@@ -69,17 +71,18 @@ function createController({ users = User, accounts = Account, ibs = IB, orders =
         res.json({ emailVerified: !!user.isVerified, identityVerified: !!user.isKycVerified, identityStatus: user.isKycVerified ? "approved" : user.kycManualReview?.approved === false ? "manual_rejected" : (provider === "veriff" ? user.veriff?.status : null) || "not_started", identityProvider: provider, tradingAccountCreated: ownAccounts.length > 0, firstDepositCompleted: !!deposit, ibStatus: ib?.status || "not_applied" });
       } catch (error) { next(error); }
     },
-    async overview(_req, res, next) { try { res.json({ generatedAt: now(), queues: await queues() }); } catch (error) { next(error); } },
+    async overview(_req, res, next) { try { res.json({ generatedAt: now(), queues: await queues(await paymentScope()) }); } catch (error) { next(error); } },
     async report(req, res, next) {
       try {
         let range;
         try { range = dubaiDateRange(req.query.from || req.query.date, req.query.to, now()); } catch (error) { return res.status(400).json({ message: error.message }); }
         const createdAt = { $gte: range.start, $lt: range.end };
+        const scope = await paymentScope();
         const [registrations, newTradingAccounts, ibApplications, newEnquiries, newTickets, depositOrders, payoutRequests, countries, currentQueues] = await Promise.all([
           ...Object.values(period).map(filter => count(filter, { createdAt })),
-          orders.aggregate([{ $match: { createdAt } }, { $group: { _id: "$status", count: { $sum: 1 } } }]),
-          withdrawals.aggregate([{ $match: { createdAt } }, { $group: { _id: "$status", count: { $sum: 1 } } }]),
-          users.aggregate([{ $match: { createdAt, ...eligibleRegistration } }, { $group: { _id: registrationCountry, count: { $sum: 1 } } }, { $sort: { count: -1 } }, { $limit: 30 }]), queues(),
+          orders.aggregate([{ $match: { createdAt, ...scope } }, { $group: { _id: "$status", count: { $sum: 1 } } }]),
+          withdrawals.aggregate([{ $match: { createdAt, ...scope } }, { $group: { _id: "$status", count: { $sum: 1 } } }]),
+          users.aggregate([{ $match: { createdAt, ...eligibleRegistration } }, { $group: { _id: registrationCountry, count: { $sum: 1 } } }, { $sort: { count: -1 } }, { $limit: 30 }]), queues(scope),
         ]);
         res.json({ generatedAt: now(), period: { from: range.from, to: range.to, timezone: range.timezone, start: range.start, endExclusive: range.end },
           registrations, newTradingAccounts, ibApplications, newEnquiries, newTickets,
@@ -109,7 +112,7 @@ function createController({ users = User, accounts = Account, ibs = IB, orders =
         let selection;
         if (group === "queue" && Object.hasOwn(queue, metric)) selection = queue[metric];
         if (group === "period" && Object.hasOwn(period, metric)) selection = period[metric];
-        if (group === "period" && [undefined, "string"].includes(typeof value) && (value?.length ?? 0) <= 100) {
+        if (group === "period" && (value === undefined || typeof value === "string") && (value?.length ?? 0) <= 100) {
           if (metric === "depositOrders") selection = ["deposit", { status: value ?? null }];
           if (metric === "payoutRequests") selection = ["payout", { status: value ?? null }];
           if (metric === "countries" && value) selection = ["client", { ...eligibleRegistration, $expr: { $eq: [registrationCountry, { $literal: value }] } }];
@@ -127,6 +130,7 @@ function createController({ users = User, accounts = Account, ibs = IB, orders =
           try { range = dubaiDateRange(from, to, now()); } catch (error) { return res.status(400).json({ message: error.message }); }
           filter.createdAt = { $gte: range.start, $lt: range.end };
         }
+        if (type === "deposit" || type === "payout") Object.assign(filter, await paymentScope());
         const page = Math.max(1, Math.min(10000, parseInt(req.query.page, 10) || 1));
         const limit = 25;
         let query = definition.model.find(filter).select(definition.fields + " createdAt")
@@ -136,7 +140,7 @@ function createController({ users = User, accounts = Account, ibs = IB, orders =
         const canOpenClients = req.principal.adminRole === "owner" || req.principal.permissions?.includes("clients");
         const accountNumbers = [...new Set(rows.filter(row => (type === "deposit" && !row.account?.user) || (type === "payout" && !row.userId))
           .map(row => Number(row.accountNo)).filter(value => Number.isSafeInteger(value) && value > 0))];
-        const legacyAccounts = accountNumbers.length ? await accounts.find({ accountNo: { $in: accountNumbers } }).select("accountNo user")
+        const legacyAccounts = accountNumbers.length ? await accounts.find({ ...liveClients, accountNo: { $in: accountNumbers } }).select("accountNo user")
           .populate({ path: "user", select: contactFields }).lean() : [];
         const accountContacts = new Map(legacyAccounts.map(row => [row.accountNo, client(row.user)]));
         const data = rows.map(row => {

@@ -28,7 +28,10 @@ test("polls share one calculation, paid withdrawals stay separate, failed MT5 is
   let release, reads = 0;
   const accounts = { find(filter) { assert.deepEqual(filter, { accountType: "LIVE", userType: "CLIENT", currency: "USD" }); return { select() { return this; }, lean: async () => [{ accountNo: 10001 }, { accountNo: 10002 }] }; } };
   const report = createFinanceReport({ accounts, now: () => new Date("2026-12-02T15:25:08Z"),
-    payouts: async () => [{ _id: true, cents: 2500, missing: 1 }, { _id: false, cents: 1000, missing: 0 }],
+    payouts: async (_range, logins) => {
+      assert.deepEqual(logins, ["10001", "10002"]);
+      return [{ _id: true, cents: 2500, missing: 1 }, { _id: false, cents: 1000, missing: 0 }];
+    },
     read: async work => { reads++; await new Promise(done => { release = done; }); return work(async login => {
       if (login === "10002") throw Error("Missing feed");
       return { daily: { ...metrics(), pnl: 555 }, weekly: { ...metrics(), pnl: 333 } };

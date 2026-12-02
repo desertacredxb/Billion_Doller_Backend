@@ -79,11 +79,16 @@ async function withMt5(work, { Request = MT5Request, env = process.env } = {}) {
   } finally { conn.https.destroy(); }
 }
 
-async function paidWithdrawals(range) {
+const liveClients = Object.freeze({ accountType: "LIVE", userType: "CLIENT", currency: "USD" });
+async function liveTradingIds(accounts) {
+  const rows = await accounts.find(liveClients).select("accountNo -_id").lean();
+  return rows.map(row => String(row.accountNo));
+}
+async function paidWithdrawals(range, logins) {
   const completed = { $convert: { input: "$response.completedAt", to: "date", onError: null, onNull: null } };
   const date = { $ifNull: [completed, "$updatedAt"] };
   return Withdrawal.aggregate([
-    { $match: { status: "Completed", updatedAt: { $gte: range.weekStart } } },
+    { $match: { accountNo: { $in: logins }, status: "Completed", updatedAt: { $gte: range.weekStart } } },
     { $project: { date, usd: { $cond: [{ $gt: ["$amountUSD", 0] }, "$amountUSD",
       { $cond: [{ $and: [{ $eq: ["$currency", "USD"] }, { $gt: ["$amount", 0] }] }, "$amount", null] }] } } },
     { $match: { date: { $gte: range.weekStart, $lt: range.end } } },
@@ -95,9 +100,13 @@ async function paidWithdrawals(range) {
 function createFinanceReport({ accounts = Account, read = withMt5, payouts = paidWithdrawals, now = () => new Date() } = {}) {
   const cache = new Map();
   async function collect(report, range) {
+    let logins;
+    try { logins = await liveTradingIds(accounts); }
+    catch { report.state = "done"; return; }
+    report.accounts = logins.length;
     const getPayouts = async () => {
       try {
-        for (const group of await payouts(range)) {
+        for (const group of await payouts(range, logins)) {
           for (const period of group._id ? [report.daily, report.weekly] : [report.weekly]) {
             period.withdrawals += group.cents;
             period.unpricedPayouts += group.missing;
@@ -108,12 +117,10 @@ function createFinanceReport({ accounts = Account, read = withMt5, payouts = pai
     };
     const getTrading = async () => {
       try {
-        const clients = await accounts.find({ accountType: "LIVE", userType: "CLIENT", currency: "USD" }).select("accountNo -_id").lean();
-        report.accounts = clients.length;
-        if (clients.length) await read(async readAccount => {
-          for (const { accountNo } of clients) {
+        if (logins.length) await read(async readAccount => {
+          for (const login of logins) {
             try {
-              const result = await readAccount(String(accountNo), range);
+              const result = await readAccount(login, range);
               for (const period of ["daily", "weekly"]) {
                 for (const key of ["deposits", "bonus", "pnl", "unclassifiedCredits"]) report[period][key] += result[period][key];
               }
@@ -143,4 +150,4 @@ function createFinanceReport({ accounts = Account, read = withMt5, payouts = pai
   };
 }
 
-module.exports = { createFinanceReport, periodFor, addDeal, metrics, dubaiDay, withMt5 };
+module.exports = { createFinanceReport, periodFor, addDeal, metrics, dubaiDay, withMt5, liveClients, liveTradingIds };
