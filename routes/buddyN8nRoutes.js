@@ -60,6 +60,7 @@ function createRouter({ env = process.env, worker = createWorker({ env }), buddy
       const ready = report.state === "done";
       return res.json({ source: "BDFX finance", version: 1, day, currency: "USD", unit: "cents",
         state: report.state, asOf: report.asOf || null, weekFrom: report.weekFrom || null,
+        masterFlow: ready && report.masterFlow ? report.masterFlow : null,
         daily: ready ? period(report.daily) : null, weekly: ready ? period(report.weekly) : null });
     } catch { return res.status(503).json({ code: "REPORT_UNAVAILABLE" }); }
   });
