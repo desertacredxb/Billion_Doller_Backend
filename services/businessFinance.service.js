@@ -37,6 +37,7 @@ function addDeal(totals, deal) {
   const amount = decimal(deal.Profit);
   if (amount === null || !Number.isSafeInteger(Math.round(amount * 100))) throw Error("Missing MT5 amount");
   totals[metric] += Math.round(amount * 100);
+  return metric;
 }
 
 // One read-only MT5 connection serves a complete date range. Every page must
@@ -60,6 +61,7 @@ async function withMt5(work, { Request = MT5Request, env = process.env } = {}) {
       const count = decimal(answer?.total);
       if (!Number.isSafeInteger(count) || count < 0) throw Error("Incomplete deal count");
       const daily = metrics(), weekly = metrics(), seen = new Set();
+      let dailyDepositCount = 0;
       while (seen.size < count) {
         const total = Math.min(250, count - seen.size);
         const page = await call("DealGetPage", [{ ...params, offset: seen.size, total }]);
@@ -71,10 +73,10 @@ async function withMt5(work, { Request = MT5Request, env = process.env } = {}) {
               time === null || time < params.from || time > params.to) throw Error("Inconsistent deal history");
           seen.add(ticket);
           addDeal(weekly, row);
-          if (time * 1000 >= range.dayStart.getTime()) addDeal(daily, row);
+          if (time * 1000 >= range.dayStart.getTime() && addDeal(daily, row) === "deposits") dailyDepositCount++;
         }
       }
-      return { daily, weekly };
+      return { daily, weekly, dailyDepositCount };
     });
   } finally { conn.https.destroy(); }
 }
@@ -89,24 +91,54 @@ async function paidWithdrawals(range, logins) {
   const date = { $ifNull: [completed, "$updatedAt"] };
   return Withdrawal.aggregate([
     { $match: { accountNo: { $in: logins }, status: "Completed", updatedAt: { $gte: range.weekStart } } },
-    { $project: { date, usd: { $cond: [{ $gt: ["$amountUSD", 0] }, "$amountUSD",
+    { $project: { date, accountNo: 1, usd: { $cond: [{ $gt: ["$amountUSD", 0] }, "$amountUSD",
       { $cond: [{ $and: [{ $eq: ["$currency", "USD"] }, { $gt: ["$amount", 0] }] }, "$amount", null] }] } } },
     { $match: { date: { $gte: range.weekStart, $lt: range.end } } },
-    { $group: { _id: { $gte: ["$date", range.dayStart] }, cents: { $sum: { $round: [{ $multiply: ["$usd", 100] }, 0] } },
+    { $group: { _id: { daily: { $gte: ["$date", range.dayStart] }, login: "$accountNo" }, count: { $sum: 1 }, cents: { $sum: { $round: [{ $multiply: ["$usd", 100] }, 0] } },
       missing: { $sum: { $cond: [{ $eq: ["$usd", null] }, 1, 0] } } } },
+    { $project: { _id: "$_id.daily", login: "$_id.login", count: 1, cents: 1, missing: 1 } },
   ]).option({ maxTimeMS: 12000 });
 }
 
-function createFinanceReport({ accounts = Account, read = withMt5, payouts = paidWithdrawals, now = () => new Date() } = {}) {
+async function loadOwners(accounts, logins) {
+  const rows = await accounts.find({ ...liveClients, accountNo: { $in: logins } })
+    .select("accountNo user").populate({ path: "user", select: "referralCode referredByIB",
+      populate: { path: "referredByIB", select: "referralCode user", populate: { path: "user", select: "fullName" } } }).lean();
+  const owners = new Map();
+  for (const row of rows) {
+    const ib = row.user?.referredByIB;
+    if (ib?._id) {
+      owners.set(String(row.accountNo), { id: String(ib._id), name: String(ib.user?.fullName || ib.referralCode || "").slice(0,110) });
+    } else if (row.user && !row.user.referralCode && !ib) {
+      owners.set(String(row.accountNo), { id: "direct", name: "Direct clients" });
+    }
+  }
+  return owners;
+}
+
+function createFinanceReport({ accounts = Account, read = withMt5, payouts = paidWithdrawals, owners = loadOwners, now = () => new Date() } = {}) {
   const cache = new Map();
   async function collect(report, range) {
     let logins;
     try { logins = await liveTradingIds(accounts); }
     catch { report.state = "done"; return; }
     report.accounts = logins.length;
+    let masterByLogin = new Map();
+    try { if (logins.length) masterByLogin = await owners(accounts, logins); } catch { /* Unmapped activity stays visible. */ }
+    const groups = new Map();
+    const master = login => {
+      const ib = masterByLogin.get(String(login)) || { id: "", name: "" };
+      if (!groups.has(ib.id)) groups.set(ib.id, { ...ib, dc: 0, dm: 0, pc: 0, pm: 0 });
+      return groups.get(ib.id);
+    };
+    let depositCountsReady = true, payoutCountsReady = true;
     const getPayouts = async () => {
       try {
         for (const group of await payouts(range, logins)) {
+          if (group._id) {
+            if (!Number.isSafeInteger(group.count) || group.count < 0 || !group.login) payoutCountsReady = false;
+            else { const row = master(group.login); row.pc += group.count; row.pm += group.cents; }
+          }
           for (const period of group._id ? [report.daily, report.weekly] : [report.weekly]) {
             period.withdrawals += group.cents;
             period.unpricedPayouts += group.missing;
@@ -124,6 +156,10 @@ function createFinanceReport({ accounts = Account, read = withMt5, payouts = pai
               for (const period of ["daily", "weekly"]) {
                 for (const key of ["deposits", "bonus", "pnl", "unclassifiedCredits"]) report[period][key] += result[period][key];
               }
+              if (!Number.isSafeInteger(result.dailyDepositCount) || result.dailyDepositCount < 0) depositCountsReady = false;
+              else if (result.dailyDepositCount) {
+                const row = master(login); row.dc += result.dailyDepositCount; row.dm += result.daily.deposits;
+              }
               report.checked++;
             } catch { report.failed++; }
           }
@@ -132,6 +168,14 @@ function createFinanceReport({ accounts = Account, read = withMt5, payouts = pai
       } catch { report.tradingReady = false; }
     };
     await Promise.all([getPayouts(), getTrading()]);
+    const masters = [...groups.values()];
+    const complete = (field, expected) => masters.every(m => Number.isSafeInteger(m[field]) && m[field] >= 0) &&
+      masters.reduce((sum, m) => sum + m[field], 0) === expected;
+    Object.defineProperty(report, "masterFlow", { value: {
+      v: 1, platform: "BDFX", currency: "USD", day: report.day, asOf: report.asOf, masters,
+      dep: report.tradingReady && !report.daily.unclassifiedCredits && depositCountsReady && complete("dm", report.daily.deposits),
+      paid: report.payoutsReady && !report.daily.unpricedPayouts && payoutCountsReady && complete("pm", report.daily.withdrawals),
+    } });
     report.state = "done";
   }
   return function finance(day) {
