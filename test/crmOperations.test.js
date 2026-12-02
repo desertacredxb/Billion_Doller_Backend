@@ -14,12 +14,17 @@ test("team reporting includes unmapped callers and separates attempts, answered 
     assert.deepEqual(filter, staffFilter);
     return { select: () => ({ sort: () => ({ lean: async () => staff }) }) };
   });
-  t.mock.method(Lead, "countDocuments", filter => {
-    assert.deepEqual(filter, {});
-    return { hint: async index => { assert.equal(index, "_id_"); return 100; } };
-  });
   t.mock.method(Lead, "aggregate", async pipeline => {
-    if (pipeline[0].$match === unassignedFilter) return [{ available: 70, reserved: 30 }];
+    const facet = pipeline[0].$facet;
+    if (facet) {
+      assert.deepEqual(facet.stock[0].$match, unassignedFilter);
+      assert.deepEqual(facet.remarks[0].$group, { _id: { $ifNull: ["$lastOutcome", ""] }, count: { $sum: 1 } });
+      assert.deepEqual(facet.registrations[0].$match, { registeredAt: { $type: "date" } });
+      return [{
+        stock: [{ available: 70, reserved: 30 }], registrations: [{ count: 5 }],
+        remarks: [{ _id: "", count: 75 }, { _id: "qualified", count: 12 }, { _id: "no_answer", count: 10 }, { _id: "account_registered", count: 3 }],
+      }];
+    }
     return [];
   });
   t.mock.method(Call, "aggregate", async pipeline => {
@@ -29,7 +34,13 @@ test("team reporting includes unmapped callers and separates attempts, answered 
     return [{ _id: { agent: "a", day: "2026-11-30" }, unique: 2, repeats: 3, unresolved: 1 }];
   });
   const { agents, dataBank } = await followUpReport(new Date("2026-11-30T10:00:00Z"));
-  assert.deepEqual(dataBank, { total: 100, available: 70, autoAvailable: 40 });
+  const { remarks, ...stock } = dataBank;
+  assert.deepEqual(stock, { total: 100, available: 70, autoAvailable: 40, withoutRemark: 75, websiteRegistrations: 5 });
+  assert.equal(remarks.qualified, 12);
+  assert.equal(remarks.no_answer, 10);
+  assert.equal(remarks.account_registered, 3);
+  assert.equal(remarks.switched_off, 0);
+  assert.equal(Object.values(remarks).reduce((sum, count) => sum + count, stock.withoutRemark), stock.total);
   assert.ok(agents.every(agent => agent.dialer === "9ance"));
   assert.deepEqual(agents.map(a => [a.name, a.verified, a.connected, a.uniqueConnected, a.dialerMapped, a.providerReported]), [
     ["Caller A", 9, 6, 2, false, false], ["Caller B", 0, 0, 0, false, false],

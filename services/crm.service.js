@@ -14,7 +14,7 @@ const attendance = require("./crmAttendance.service");
 const DAY_MS = 86_400_000;
 const DUBAI_OFFSET = 4 * 3_600_000;
 const REMINDER_OUTCOMES = new Set(["call_back", "follow_up"]);
-const OUTCOMES = ["ringing_but_no_response", "switched_off", "not_reachable", "number_forwarded_to_voicemail", ...REMINDER_OUTCOMES, "no_answer", "busy", "wrong_number", "number_not_in_use", "connected", "not_interested", "qualified", "do_not_call"];
+const OUTCOMES = ["ringing_but_no_response", "switched_off", "not_reachable", "number_forwarded_to_voicemail", ...REMINDER_OUTCOMES, "no_answer", "busy", "wrong_number", "number_not_in_use", "connected", "not_interested", "qualified", "account_registered", "do_not_call"];
 const CLOSED = new Set(["wrong_number", "number_not_in_use", "not_interested", "do_not_call"]);
 const PURCHASED_SOURCE = /^(COMEXFOREX|purchased data)$/i;
 const staffFilter = { enabled: true, role: "manager", invitedBy: { $ne: null }, permissions: "crm" };
@@ -23,6 +23,7 @@ const hashmiAgentPattern = /^[1-9]\d{0,11}$/;
 const contactable = { lastOutcome: { $ne: "do_not_call" } };
 const unworkedFilter = { status: "new", accountOpened: { $ne: true } };
 const unassignedFilter = { assignedTo: null, assignmentPending: false, ...unworkedFilter, ...contactable };
+const registeredLeadFilter = { registeredAt: { $type: "date" } };
 const bankFilter = { ...unassignedFilter, manualDistributionOnly: { $ne: true } };
 const objectIdPattern = /^[a-f\d]{24}$/i;
 const requestIdPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
@@ -314,7 +315,7 @@ async function importOutcomes(rows) {
     const agent = names.get(clean(row?.caller, 254).toLowerCase())?._id;
     const occurredAt = parseTime(row?.occurredAt);
     const rawOutcome = clean(row?.outcome, 60).toLowerCase().replace(/[\s-]+/g, "_");
-    const aliases = { switch_off: "switched_off", number_forwarded_to_voice_mail: "number_forwarded_to_voicemail" };
+    const aliases = { interested: "qualified", account_register: "account_registered", switch_off: "switched_off", number_forwarded_to_voice_mail: "number_forwarded_to_voicemail" };
     const outcome = Object.hasOwn(aliases, rawOutcome) ? aliases[rawOutcome] : rawOutcome;
     const followUpAt = row?.followUpAt && !CLOSED.has(outcome) ? parseTime(row.followUpAt) : null;
     if (!lead || !agent || !occurredAt || !OUTCOMES.includes(outcome) || (row.followUpAt && !CLOSED.has(outcome) && !followUpAt)) {
@@ -457,15 +458,24 @@ async function distribute() {
 }
 
 async function dataBankCounts() {
-  const [total, stock] = await Promise.all([
-    Lead.countDocuments({}).hint("_id_"),
-    Lead.aggregate([
+  const [counts] = await Lead.aggregate([{ $facet: {
+    remarks: [{ $group: { _id: { $ifNull: ["$lastOutcome", ""] }, count: { $sum: 1 } } }],
+    stock: [
       { $match: unassignedFilter },
       { $group: { _id: null, available: { $sum: 1 }, reserved: { $sum: { $cond: [{ $eq: ["$manualDistributionOnly", true] }, 1, 0] } } } },
-    ]),
-  ]);
-  const { available = 0, reserved = 0 } = stock[0] || {};
-  return { total, available, autoAvailable: available - reserved };
+    ],
+    registrations: [{ $match: registeredLeadFilter }, { $count: "count" }],
+  } }]);
+  const byRemark = new Map(counts.remarks.map(row => [row._id, row.count]));
+  const { available = 0, reserved = 0 } = counts.stock[0] || {};
+  return {
+    total: counts.remarks.reduce((sum, row) => sum + row.count, 0),
+    available,
+    autoAvailable: available - reserved,
+    remarks: Object.fromEntries(OUTCOMES.map(outcome => [outcome, byRemark.get(outcome) || 0])),
+    withoutRemark: byRemark.get("") || 0,
+    websiteRegistrations: counts.registrations[0]?.count || 0,
+  };
 }
 
 async function overview(principal, day) {
@@ -595,7 +605,8 @@ async function listLeads(principal, query) {
     interested: { lastOutcome: "qualified", status: { $ne: "closed" }, accountOpened: { $ne: true } },
     account_opened: { accountOpened: true },
     purchased: { source: PURCHASED_SOURCE },
-    registrations: { registeredAt: { $type: "date" } },
+    registrations: registeredLeadFilter,
+    without_remark: { lastOutcome: { $in: [null, ""] } },
     number_not_in_use: { status: "closed", lastOutcome: "number_not_in_use" },
     do_not_call: { lastOutcome: "do_not_call" },
   };
