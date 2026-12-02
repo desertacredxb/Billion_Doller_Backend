@@ -1,0 +1,146 @@
+const Account = require("../models/account.model");
+const Withdrawal = require("../models/withdrawal");
+const MT5Request = require("../utils/mt5Request");
+const { decimal } = require("./bdfxMt5Read.service");
+
+const DAY = 86400000;
+const dubaiDay = date => new Date(date.getTime() + 4 * 3600000).toISOString().slice(0, 10);
+function periodFor(day, now) {
+  const dayStart = new Date(day + "T00:00:00+04:00");
+  const weekday = new Date(day + "T00:00:00Z").getUTCDay();
+  const weekStart = new Date(dayStart.getTime() - ((weekday + 6) % 7) * DAY);
+  return { dayStart, weekStart, end: new Date(Math.min(dayStart.getTime() + DAY, now.getTime())) };
+}
+
+const metrics = () => ({ deposits: 0, withdrawals: 0, pnl: 0, bonus: 0, unclassifiedCredits: 0, unpricedPayouts: 0 });
+function addDeal(totals, deal) {
+  const action = decimal(deal.Action);
+  const entry = decimal(deal.Entry);
+  const comment = String(deal.Comment || "").trim();
+  if (action === null) throw Error("Missing MT5 deal type");
+  let metric;
+  if (action === 0 || action === 1) {
+    if (![0, 1, 2, 3].includes(entry)) throw Error("Unknown trade entry");
+    if (entry === 0) return;
+    metric = "pnl";
+  } else if (action === 6 || ([2, 3].includes(action) && /\bbonus\b/i.test(comment))) {
+    metric = "bonus";
+  } else if (action === 2 && /^(DEP-|TOP-|deposit\b|manual deposit\b|bank deposit\b)/i.test(comment)) {
+    metric = "deposits";
+  } else {
+    if ([2, 3].includes(action) && !/^(REF-|refund\b|IB\b|commission\b|transfer\b)/i.test(comment)) {
+      const credit = decimal(deal.Profit);
+      if (credit === null || credit > 0) totals.unclassifiedCredits++;
+    }
+    return;
+  }
+  const amount = decimal(deal.Profit);
+  if (amount === null || !Number.isSafeInteger(Math.round(amount * 100))) throw Error("Missing MT5 amount");
+  totals[metric] += Math.round(amount * 100);
+}
+
+// One read-only MT5 connection serves a complete date range. Every page must
+// reconcile to the provider's count before its account contributes to either period.
+async function withMt5(work, { Request = MT5Request, env = process.env } = {}) {
+  if (![env.MT5_SERVER, env.MT5_MANAGER_LOGIN, env.MT5_MANAGER_PASSWORD, env.MT5_BUILD].every(Boolean)) throw Error("MT5 unavailable");
+  const conn = new Request(env.MT5_SERVER, 1950);
+  const call = (method, args) => new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => { conn.https.destroy(); reject(Error("MT5 timed out")); }, 12000);
+    conn[method](...args, (error, result) => {
+      clearTimeout(timeout);
+      if (error) return reject(Error("MT5 read unavailable"));
+      resolve(result?.answer);
+    });
+  });
+  try {
+    await call("Auth", [env.MT5_MANAGER_LOGIN, env.MT5_MANAGER_PASSWORD, env.MT5_BUILD, "WebManager"]);
+    return await work(async (login, range) => {
+      const params = { login, from: Math.floor(range.weekStart.getTime() / 1000), to: Math.ceil(range.end.getTime() / 1000) - 1 };
+      const answer = await call("DealGetTotal", [params]);
+      const count = decimal(answer?.total);
+      if (!Number.isSafeInteger(count) || count < 0) throw Error("Incomplete deal count");
+      const daily = metrics(), weekly = metrics(), seen = new Set();
+      while (seen.size < count) {
+        const total = Math.min(250, count - seen.size);
+        const page = await call("DealGetPage", [{ ...params, offset: seen.size, total }]);
+        if (!Array.isArray(page) || !page.length || page.length > total) throw Error("Incomplete deal history");
+        for (const row of page) {
+          const time = decimal(row.Time);
+          const ticket = String(row.Deal ?? "");
+          if (!/^[1-9]\d*$/.test(ticket) || seen.has(ticket) || String(row.Login) !== login ||
+              time === null || time < params.from || time > params.to) throw Error("Inconsistent deal history");
+          seen.add(ticket);
+          addDeal(weekly, row);
+          if (time * 1000 >= range.dayStart.getTime()) addDeal(daily, row);
+        }
+      }
+      return { daily, weekly };
+    });
+  } finally { conn.https.destroy(); }
+}
+
+async function paidWithdrawals(range) {
+  const completed = { $convert: { input: "$response.completedAt", to: "date", onError: null, onNull: null } };
+  const date = { $ifNull: [completed, "$updatedAt"] };
+  return Withdrawal.aggregate([
+    { $match: { status: "Completed", updatedAt: { $gte: range.weekStart } } },
+    { $project: { date, usd: { $cond: [{ $gt: ["$amountUSD", 0] }, "$amountUSD",
+      { $cond: [{ $and: [{ $eq: ["$currency", "USD"] }, { $gt: ["$amount", 0] }] }, "$amount", null] }] } } },
+    { $match: { date: { $gte: range.weekStart, $lt: range.end } } },
+    { $group: { _id: { $gte: ["$date", range.dayStart] }, cents: { $sum: { $round: [{ $multiply: ["$usd", 100] }, 0] } },
+      missing: { $sum: { $cond: [{ $eq: ["$usd", null] }, 1, 0] } } } },
+  ]).option({ maxTimeMS: 12000 });
+}
+
+function createFinanceReport({ accounts = Account, read = withMt5, payouts = paidWithdrawals, now = () => new Date() } = {}) {
+  const cache = new Map();
+  async function collect(report, range) {
+    const getPayouts = async () => {
+      try {
+        for (const group of await payouts(range)) {
+          for (const period of group._id ? [report.daily, report.weekly] : [report.weekly]) {
+            period.withdrawals += group.cents;
+            period.unpricedPayouts += group.missing;
+          }
+        }
+        report.payoutsReady = true;
+      } catch { report.payoutsReady = false; }
+    };
+    const getTrading = async () => {
+      try {
+        const clients = await accounts.find({ accountType: "LIVE", userType: "CLIENT", currency: "USD" }).select("accountNo -_id").lean();
+        report.accounts = clients.length;
+        if (clients.length) await read(async readAccount => {
+          for (const { accountNo } of clients) {
+            try {
+              const result = await readAccount(String(accountNo), range);
+              for (const period of ["daily", "weekly"]) {
+                for (const key of ["deposits", "bonus", "pnl", "unclassifiedCredits"]) report[period][key] += result[period][key];
+              }
+              report.checked++;
+            } catch { report.failed++; }
+          }
+        });
+        report.tradingReady = report.failed === 0;
+      } catch { report.tradingReady = false; }
+    };
+    await Promise.all([getPayouts(), getTrading()]);
+    report.state = "done";
+  }
+  return function finance(day) {
+    const at = now();
+    const existing = cache.get(day);
+    if (existing && (existing.report.state === "loading" || at - existing.finished < 120000)) return existing.report;
+    for (const [key, item] of cache) if (item.report.state === "done" && at - item.finished >= 120000) cache.delete(key);
+    if ([...cache.values()].some(item => item.report.state === "loading")) return { state: "waiting" };
+    const range = periodFor(day, at);
+    const report = { state: "loading", asOf: range.end.toISOString(), day, weekFrom: dubaiDay(range.weekStart),
+      accounts: null, checked: 0, failed: 0, tradingReady: false, payoutsReady: false, daily: metrics(), weekly: metrics() };
+    const item = { report, finished: null };
+    cache.set(day, item);
+    void collect(report, range).finally(() => { item.finished = now(); });
+    return report;
+  };
+}
+
+module.exports = { createFinanceReport, periodFor, addDeal, metrics, dubaiDay, withMt5 };

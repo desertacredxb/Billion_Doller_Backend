@@ -8,6 +8,9 @@ const Enquiry = require("../models/Enquiry");
 const AuditLog = require("../models/AuditLog");
 const { isEnabled: veriffEnabled } = require("../services/veriff.service");
 
+const { createFinanceReport, dubaiDay } = require("../services/businessFinance.service");
+const financeReport = createFinanceReport();
+
 const residence = { $ifNull: ["$residenceCountry", { $ifNull: ["$nationality", "Unspecified"] }] };
 const registrationCountry = { $cond: [{ $eq: [residence, ""] }, "Unspecified", residence] };
 const contactFields = "_id fullName email";
@@ -25,7 +28,7 @@ function dubaiDateRange(from, to = from, now = new Date()) {
   return { from, to, start, end, timezone: "Asia/Dubai" };
 }
 
-function createController({ users = User, accounts = Account, ibs = IB, orders = Order, withdrawals = Withdrawal, tickets = Ticket, enquiries = Enquiry, logs = AuditLog, now = () => new Date() } = {}) {
+function createController({ users = User, accounts = Account, ibs = IB, orders = Order, withdrawals = Withdrawal, tickets = Ticket, enquiries = Enquiry, logs = AuditLog, finance = financeReport, now = () => new Date() } = {}) {
   const client = row => ({ clientId: row?._id, name: row?.fullName, email: row?.email });
   const definitions = {
     client: { model: users, permission: "clients", fields: `${contactFields} residenceCountry nationality isKycVerified`, format: row => ({ ...client(row), detail: row.residenceCountry ?? row.nationality, status: row.isKycVerified ? "KYC approved" : "KYC pending" }) },
@@ -82,7 +85,21 @@ function createController({ users = User, accounts = Account, ibs = IB, orders =
           registrations, newTradingAccounts, ibApplications, newEnquiries, newTickets,
           depositOrders: depositOrders.map(row => ({ status: row._id, count: row.count })), payoutRequests: payoutRequests.map(row => ({ status: row._id, count: row.count })),
           countries: countries.map(row => ({ country: row._id || "Unspecified", count: row.count })), queues: currentQueues,
-          note: "Period totals count records created during the selected Dubai dates. Payment statuses reflect their current state. Work queues are a current snapshot. Country values are self-reported. Monetary totals are excluded because payment currencies differ." });
+          note: "Period totals count records created during the selected Dubai dates. Payment statuses reflect their current state. Work queues are a current snapshot. Country values are self-reported." });
+      } catch (error) { next(error); }
+    },
+    async finance(req, res, next) {
+      if (req.principal.adminRole !== "owner" && !req.principal.permissions?.includes("finance")) {
+        return res.status(403).json({ message: "Finance access is required." });
+      }
+      try {
+        const at = now();
+        let range;
+        try { range = dubaiDateRange(req.query.date, req.query.date, at); }
+        catch (error) { return res.status(400).json({ message: error.message }); }
+        if (range.from > dubaiDay(at)) return res.status(400).json({ message: "Choose today or an earlier financial reporting date." });
+        res.set("Cache-Control", "private, no-store");
+        res.json(finance(range.from));
       } catch (error) { next(error); }
     },
     async reportDetails(req, res, next) {
