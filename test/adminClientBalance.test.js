@@ -31,3 +31,27 @@ test("a valid trading login belonging to another client cannot produce a balance
   assert.equal(res.code, 404);
   assert.equal(Object.hasOwn(res.data, "balance"), false);
 });
+
+test("parallel admin pages read balances in turn and cancelled rows never reach MT5", async () => {
+  const { createBalanceQueue } = require("../controllers/adminClientBalance");
+  const calls = [];
+  let release;
+  const blocked = new Promise(resolve => { release = resolve; });
+  const read = createBalanceQueue(async ({ login, section }) => {
+    assert.equal(section, "balance");
+    calls.push(login);
+    if (login === "10001") { await blocked; throw new Error("MT5 unavailable"); }
+    return { balance: 0 };
+  });
+  const first = assert.rejects(read("10001", () => false), /unavailable/);
+  let disconnected = false;
+  const skipped = assert.rejects(read("10002", () => disconnected), /closed/);
+  const third = read("10003", () => false);
+  await new Promise(setImmediate);
+  assert.deepEqual(calls, ["10001"]);
+  disconnected = true;
+  release();
+  await Promise.all([first, skipped]);
+  assert.deepEqual(await third, { balance: 0 });
+  assert.deepEqual(calls, ["10001", "10003"]);
+});

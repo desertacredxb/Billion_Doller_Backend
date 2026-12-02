@@ -1,6 +1,23 @@
 const Account = require("../models/account.model");
 const { createMt5ReadService, loginOk } = require("../services/bdfxMt5Read.service");
-const readBalance = createMt5ReadService();
+// The live reader accepts one MT5 request at a time. Queue overlapping admin pages
+// and skip a queued lookup if its browser has already left the page.
+function createBalanceQueue(read) {
+  let tail = Promise.resolve();
+  let pending = 0;
+  return async function queuedRead(login, disconnected) {
+    if (pending >= 20) throw new Error("Balance reader is busy");
+    pending++;
+    const job = tail.then(() => {
+      if (disconnected()) throw new Error("Balance request closed");
+      return read({ login, section: "balance" });
+    });
+    tail = job.catch(() => {});
+    try { return await job; }
+    finally { pending--; }
+  };
+}
+const readBalance = createBalanceQueue(createMt5ReadService());
 
 async function clientBalances(req, res, next) {
   res.set("Cache-Control", "private, no-store");
@@ -17,7 +34,7 @@ async function clientBalances(req, res, next) {
     const account = await Account.findOne({ ...scope, accountNo: Number(login) }).select("currency -_id").lean();
     if (!account) return res.status(404).json({ message: "Live account not found for this client." });
     try {
-      const { balance, checkedAt } = await readBalance({ login, section: "balance" });
+      const { balance, checkedAt } = await readBalance(login, () => res.destroyed);
       return res.json({ login, currency: account.currency, balance, checkedAt });
     } catch {
       return res.status(503).json({ message: "Live MT5 balance is unavailable. Try refreshing." });
@@ -25,4 +42,4 @@ async function clientBalances(req, res, next) {
   } catch (error) { next(error); }
 }
 
-module.exports = { clientBalances };
+module.exports = { clientBalances, createBalanceQueue };
