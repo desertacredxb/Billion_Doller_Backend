@@ -93,3 +93,16 @@ test("daily IB cash matches live USD totals and preserves unmapped accounts", as
   assert.equal(result.masterFlow.masters.find(m => !m.id).dm, 300);
   assert.equal(Object.hasOwn(JSON.parse(JSON.stringify(result)), "masterFlow"), false);
 });
+
+test("a verified Dubai day can be reported while an earlier weekly date is unavailable", async () => {
+  const accounts = { find: () => ({ select() { return this; }, lean: async () => [{accountNo: 7890}] }) };
+  const finance = createFinanceReport({ accounts, owners: async () => new Map(), payouts: async () => [],
+    now: () => new Date("2026-12-03T09:00:00Z"), read: work => work(async (login, period) => {
+      if (+period.dayStart !== +period.weekStart) throw Error("Incomplete deal history");
+      return { daily: { ...metrics(), deposits: 3000 }, dailyDepositCount: 1 };
+    }) });
+  const snapshot = finance("2026-12-03"); await new Promise(setImmediate);
+  assert.equal(snapshot.tradingReady, false); assert.equal(snapshot.dailyTradingReady, true);
+  assert.equal(snapshot.daily.deposits, 3000); assert.equal(snapshot.masterFlow.dep, true);
+  assert.deepEqual(snapshot.sourceIssues, ["Incomplete deal history"]);
+});

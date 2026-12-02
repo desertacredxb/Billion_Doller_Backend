@@ -51,17 +51,18 @@ function createRouter({ env = process.env, worker = createWorker({ env }), buddy
     try {
       companyFinance ||= require("../services/businessFinance.service").createFinanceReport();
       const report = companyFinance(day);
-      const period = row => ({
-        deposit: report.tradingReady && row.unclassifiedCredits === 0 ? row.deposits : null,
+      const period = (row, tradingReady) => ({
+        deposit: tradingReady && row.unclassifiedCredits === 0 ? row.deposits : null,
         withdrawal: report.payoutsReady && row.unpricedPayouts === 0 ? row.withdrawals : null,
-        clientPnl: report.tradingReady ? row.pnl : null,
-        bonus: report.tradingReady ? row.bonus : null
+        clientPnl: tradingReady ? row.pnl : null,
+        bonus: tradingReady ? row.bonus : null
       });
       const ready = report.state === "done";
       return res.json({ source: "BDFX finance", version: 1, day, currency: "USD", unit: "cents",
         state: report.state, asOf: report.asOf || null, weekFrom: report.weekFrom || null,
         masterFlow: ready && report.masterFlow ? report.masterFlow : null,
-        daily: ready ? period(report.daily) : null, weekly: ready ? period(report.weekly) : null });
+        coverage: ready ? { accounts: report.accounts, dailyChecked: report.dailyChecked, issues: report.sourceIssues, unclassified: report.daily.unclassifiedCredits } : null,
+        daily: ready ? period(report.daily, report.dailyTradingReady) : null, weekly: ready ? period(report.weekly, report.tradingReady) : null });
     } catch { return res.status(503).json({ code: "REPORT_UNAVAILABLE" }); }
   });
   router.get("/business-query", limit(120), async (req, res) => {
