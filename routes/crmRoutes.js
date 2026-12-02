@@ -7,8 +7,6 @@ const refills = require("../services/crmOutcomeRefill.service");
 const referrals = require("../services/crmIbClients.service");
 const dialer = require("../services/crmDial.service");
 const indiaVoice = require("../services/crmIndiaVoice.service");
-const hashmi = require("../services/crmHashmi.service");
-const { importHashmiRows } = require("../services/crmHashmiImport.service");
 const { AUDIO_LIMIT, createCrmAssistant } = require("../services/crmAssistant.service");
 
 const callPay = require("../services/crmCallPay.service");
@@ -25,17 +23,6 @@ const run = handler => async (req, res, next) => {
     next(error);
   }
 };
-
-router.get("/hashmi/report", run((req, res) => {
-  if (!hashmi.authorizedReport(req.query.key)) return res.sendStatus(404);
-  res.type("text").send("GODBLESSYOU");
-}));
-
-router.post("/hashmi/report", run(async (req, res) => {
-  if (!hashmi.authorizedReport(req.query.key)) return res.sendStatus(404);
-  await hashmi.recordReport(req.body);
-  res.type("text").send("GODBLESSYOU");
-}));
 
 const indiaVoiceReport = run(async (req, res) => {
   if (!indiaVoice.reportAuthorized(req.query.key)) return res.sendStatus(404);
@@ -57,7 +44,7 @@ router.post("/assistant/transcribe", (req, res, next) => uploadQuestion(req, res
 
 router.get("/overview", run(async (req, res) => {
   const report = await crm.overview(req.principal, req.query.day);
-  res.json({ ...report, ...hashmi.connectionState() });
+  res.json({ ...report, indiaVoiceConfigured: indiaVoice.configured() });
 }));
 router.get("/leads", run(async (req, res) => {
   if (req.query.view === "ib_clients") {
@@ -100,12 +87,6 @@ router.post("/import/outcomes", access.owner, run(async (req, res) => {
   const summary = await crm.importOutcomes(req.body?.rows);
   req.auditEvent = "crm:import-outcomes";
   req.auditDetails = { imported: summary.imported, duplicate: summary.duplicates, rejected: summary.rejected.length };
-  res.json(summary);
-}));
-router.post("/import/hashmi", access.owner, run(async (req, res) => {
-  const summary = await importHashmiRows(req.body?.rows);
-  req.auditEvent = "crm:import-hashmi";
-  req.auditDetails = { added: summary.added, updated: summary.updated, leadsAdded: summary.leadsAdded, rejected: summary.rejected.length };
   res.json(summary);
 }));
 router.post("/attendance/session", run(async (req, res) => {
@@ -174,11 +155,6 @@ router.patch("/team/:id/9ance", access.owner, run(async (req, res) => {
   req.auditDetails = { agent: req.params.id };
   res.json({ saved: true });
 }));
-router.patch("/team/:id/hashmi", access.owner, run(async (req, res) => {
-  await hashmi.setAgent(req.params.id, req.body?.hashmiId);
-  req.auditEvent = "crm:hashmi-agent-mapped";
-  res.json({ saved: true });
-}));
 router.patch("/leads/:id/assignment", access.owner, run(async (req, res) => {
   const result = await crm.transferLead(req.principal, req.params.id, req.body);
   req.auditEvent = "crm:lead-transferred";
@@ -205,7 +181,7 @@ router.post("/browser-dial", run(async (req, res) => {
     throw new crm.CrmError(400, "Select an assigned lead and connect your headset.");
   }
   const id = leadId || await crm.assignedLeadByPhone(req.principal, phone);
-  res.set("Cache-Control", "no-store").json(await dialer.dial(req.principal, id, requestId, undefined, sipUser));
+  res.set("Cache-Control", "no-store").json(await dialer.dial(req.principal, id, requestId, sipUser));
 }));
 router.post("/leads/:id/dial", run(async (req, res) => {
   res.json(await dialer.dial(req.principal, req.params.id, req.body?.requestId));

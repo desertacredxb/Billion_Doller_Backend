@@ -5,7 +5,7 @@ const { summarize } = require("../services/crmAttendance.service");
 const { validate } = require("../services/crmDistribution.service");
 
 test("team reporting includes unmapped callers and separates attempts, answered calls and unique pickups", async t => {
-  const { followUpReport, staffFilter } = require("../services/crm.service");
+  const { followUpReport, staffFilter, unassignedFilter } = require("../services/crm.service");
   const Staff = require("../models/AdminAccount");
   const Call = require("../models/CrmCall");
   const Lead = require("../models/CrmLead");
@@ -14,16 +14,25 @@ test("team reporting includes unmapped callers and separates attempts, answered 
     assert.deepEqual(filter, staffFilter);
     return { select: () => ({ sort: () => ({ lean: async () => staff }) }) };
   });
-  t.mock.method(Lead, "aggregate", async () => []);
+  t.mock.method(Lead, "countDocuments", filter => {
+    assert.deepEqual(filter, {});
+    return { hint: async index => { assert.equal(index, "_id_"); return 100; } };
+  });
+  t.mock.method(Lead, "aggregate", async pipeline => {
+    if (pipeline[0].$match === unassignedFilter) return [{ available: 70, reserved: 30 }];
+    return [];
+  });
   t.mock.method(Call, "aggregate", async pipeline => {
     if (!pipeline[0].$match.connected) return [{ _id: "a", verified: 9, kinds: ["hashmi"] }];
     const range = { $gte: new Date("2026-11-29T20:00:00Z"), $lt: new Date("2026-11-30T20:00:00Z") };
     assert.deepEqual(pipeline[0].$match.$or, [{ customerAnsweredAt: range }, { customerAnsweredAt: null, occurredAt: range }]);
     return [{ _id: { agent: "a", day: "2026-11-30" }, unique: 2, repeats: 3, unresolved: 1 }];
   });
-  const { agents } = await followUpReport(new Date("2026-11-30T10:00:00Z"));
+  const { agents, dataBank } = await followUpReport(new Date("2026-11-30T10:00:00Z"));
+  assert.deepEqual(dataBank, { total: 100, available: 70, autoAvailable: 40 });
+  assert.ok(agents.every(agent => agent.dialer === "9ance"));
   assert.deepEqual(agents.map(a => [a.name, a.verified, a.connected, a.uniqueConnected, a.dialerMapped, a.providerReported]), [
-    ["Caller A", 9, 6, 2, true, true], ["Caller B", 0, 0, 0, false, false],
+    ["Caller A", 9, 6, 2, false, false], ["Caller B", 0, 0, 0, false, false],
   ]);
 });
 

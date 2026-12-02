@@ -157,12 +157,18 @@ test("CRM names and direct phone lookups are scoped to the caller's assigned lea
 });
 
 test("assignment requires a mapped CRM caller and never assigns imported opt-outs", async t => {
-  const staff = [{ _id: agent, fullName: "Caller", crmHashmiAgentId: "10953" }];
+  const keys = ["BDFX_INDIAVOICE_API_USERNAME", "BDFX_INDIAVOICE_API_PASSWORD"];
+  for (const key of keys) {
+    const old = process.env[key];
+    process.env[key] = "fixture";
+    t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+  }
+  const staff = [{ _id: agent, fullName: "Caller", crmIndiaVoiceDeskphone: "*12345", crmIndiaVoiceAgentNumber: "+12025550101" }];
   const queries = [];
   t.mock.method(Staff, "find", filter => {
     assert.equal(filter.permissions, "crm");
-    assert.equal(filter.crmHashmiAgentId.test(""), false);
-    assert.equal(filter.crmHashmiAgentId.test("10953"), true);
+    assert.deepEqual(filter.crmIndiaVoiceDeskphone, { $type: "string", $gt: "" });
+    assert.deepEqual(filter.crmIndiaVoiceAgentNumber, { $type: "string", $gt: "" });
     return { select: () => ({ sort: () => ({ lean: async () => staff }) }) };
   });
   t.mock.method(AssignmentLock, "updateOne", async () => {});
@@ -187,22 +193,17 @@ test("assignment requires a mapped CRM caller and never assigns imported opt-out
   assert.equal(queries[1].assignmentPending, true);
 });
 
-test("an opted-out lead cannot reach Hashmi even if its old status is still new", async t => {
-  const env = process.env;
-  t.mock.method(Staff, "findOne", () => ({ select: () => ({ lean: async () => ({ crmHashmiAgentId: "10953" }) }) }));
+test("an opted-out lead cannot reach 9ance even if its old status is still new", async t => {
+  const voice = require("../services/crmIndiaVoice.service");
+  t.mock.method(voice, "configured", () => true);
+  t.mock.method(voice, "requestCall", () => assert.fail("outbound call"));
+  t.mock.method(Staff, "findOne", () => ({ select: () => ({ lean: async () => ({ crmIndiaVoiceDeskphone: "*12345", crmIndiaVoiceAgentNumber: "+12025550101" }) }) }));
   t.mock.method(Lead, "findOneAndUpdate", filter => {
     assert.deepEqual(filter.lastOutcome, { $ne: "do_not_call" });
     return { lean: async () => null };
   });
   t.mock.method(Lead, "findOne", () => ({ select: () => ({ lean: async () => ({ status: "new", lastOutcome: "do_not_call" }) }) }));
-  const previous = [env.BDFX_HASHMI_USER_ID, env.BDFX_HASHMI_API_TOKEN];
-  env.BDFX_HASHMI_USER_ID = "fixture";
-  env.BDFX_HASHMI_API_TOKEN = "fixture";
-  t.after(() => ["BDFX_HASHMI_USER_ID", "BDFX_HASHMI_API_TOKEN"].forEach((name, index) => {
-    if (previous[index] === undefined) delete env[name];
-    else env[name] = previous[index];
-  }));
-  await assert.rejects(dial({ id: agent }, leadId, "198e1ff4-df44-4044-a322-11f8786ec761", () => assert.fail("Hashmi was called")), { status: 409 });
+  await assert.rejects(dial({ id: agent }, leadId, "198e1ff4-df44-4044-a322-11f8786ec761"), { status: 409, message: /Do not call back/ });
 });
 
 test("agent board and its paginated stage use the same assignment scope and classification", async t => {

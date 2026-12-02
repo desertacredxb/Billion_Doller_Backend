@@ -12,10 +12,10 @@ const key = "198e1ff4-df44-4044-a322-11f8786ec761";
 const staff = { crmIndiaVoiceDeskphone: "*12345", crmIndiaVoiceAgentNumber: "+919876543210" };
 const query = value => ({ select() { return this; }, lean: async () => value });
 
-test("9ance mapping cannot silently replace a Hashmi caller or take another extension", async () => {
-  const model = { collection: { createIndex: async () => {} }, exists: async () => true,
-    updateOne: async filter => { assert.equal(filter.crmHashmiAgentId, null); return { matchedCount: 0 }; } };
-  await assert.rejects(indiaVoice.setAgent(id, { deskphone: "*12345", agentNumber: staff.crmIndiaVoiceAgentNumber }, model), { status: 409 });
+test("9ance mapping replaces a retired ID and still rejects duplicate lines", async () => {
+  const model = { collection: { createIndex: async () => {} },
+    updateOne: async (filter, update) => { assert.equal(filter.crmHashmiAgentId, undefined); assert.equal(update.$unset.crmHashmiAgentId, ""); return { matchedCount: 1 }; } };
+  await indiaVoice.setAgent(id, { deskphone: "*12345", agentNumber: staff.crmIndiaVoiceAgentNumber }, model);
   model.updateOne = async () => { throw Object.assign(new Error(), { code: 11000 }); };
   await assert.rejects(indiaVoice.setAgent(id, { deskphone: "*12345", agentNumber: staff.crmIndiaVoiceAgentNumber }, model), { status: 409 });
   await assert.rejects(indiaVoice.setAgent(id, { deskphone: "xyz", agentNumber: "" }, model), { status: 400 });
@@ -65,7 +65,7 @@ test("9ance uses the shared assigned-lead lock, returns prior requests and never
   });
   t.mock.method(Lead, "updateOne", async () => {});
   const send = t.mock.method(indiaVoice, "requestCall", async () => ({ state: "accepted", callId: "call-2" }));
-  await dial({ id }, lead, key, () => assert.fail("wrong provider"));
+  await dial({ id }, lead, key);
   reserve.mock.mockImplementation(() => ({ lean: async () => null }));
   t.mock.method(Lead, "findOne", () => query({ dialRequest: { provider: "9ance", key, state: "accepted" } }));
   assert.deepEqual(await dial({ id }, lead, key), { provider: "9ance", state: "accepted", mode: "live" });
@@ -112,11 +112,18 @@ test("CRM headset authorizes one assigned destination without sending a server-s
     return query({ phone: "+12025550101" });
   });
   await assert.rejects(dial({ id }, lead, key), { status: 409 });
-  await assert.rejects(dial({ id }, lead, key, undefined, "other-agent"), { status: 409 });
-  assert.deepEqual(await dial({ id }, lead, key, undefined, sipUser), { phone: "+12025550101" });
+  await assert.rejects(dial({ id }, lead, key, "other-agent"), { status: 409 });
+  assert.deepEqual(await dial({ id }, lead, key, sipUser), { phone: "+12025550101" });
   Lead.findOneAndUpdate.mock.mockImplementation(() => query(null));
   t.mock.method(Lead, "findOne", () => query({ dialRequest: { key, state: "pending" } }));
-  await assert.rejects(dial({ id }, lead, key, undefined, sipUser), { status: 409 });
+  await assert.rejects(dial({ id }, lead, key, sipUser), { status: 409 });
   Lead.findOne.mock.mockImplementation(() => query(null));
-  await assert.rejects(dial({ id }, lead, key, undefined, sipUser), { status: 404 });
+  await assert.rejects(dial({ id }, lead, key, sipUser), { status: 404 });
+});
+
+
+test("a retired agent ID alone cannot initiate a call or reserve a lead", async t => {
+  t.mock.method(Staff, "findOne", () => query({ crmHashmiAgentId: "12345" }));
+  t.mock.method(Lead, "findOneAndUpdate", () => assert.fail("pending line reserved lead"));
+  await assert.rejects(dial({ id }, lead, key), { status: 409, message: /9ance line pending/ });
 });

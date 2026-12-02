@@ -34,7 +34,6 @@ async function setAgent(id, input, staff = Staff) {
   if (!clear) {
     await Promise.all(["crmIndiaVoiceDeskphone", "crmIndiaVoiceAgentNumber", ...(sipUser ? ["crmIndiaVoiceSipUser"] : [])].map(field =>
       staff.collection.createIndex({ [field]: 1 }, { unique: true, sparse: true })));
-    filter.crmHashmiAgentId = null;
   }
   const update = clear ? { $unset: { crmIndiaVoiceDeskphone: "", crmIndiaVoiceAgentNumber: "", crmIndiaVoiceSipUser: "", crmIndiaVoiceExtension: "" } }
     : { $set: { crmIndiaVoiceDeskphone: deskphone, crmIndiaVoiceAgentNumber: phone } };
@@ -47,11 +46,9 @@ async function setAgent(id, input, staff = Staff) {
     else update.$unset = { ...update.$unset, crmIndiaVoiceExtension: "" };
   }
   try {
+    update.$unset = { ...update.$unset, crmHashmiAgentId: "" };
     const result = await staff.updateOne(filter, update, { runValidators: true });
     if (!result.matchedCount) {
-      if (!clear && await staff.exists({ ...staffFilter, _id: filter._id, crmHashmiAgentId: { $type: "string" } })) {
-        throw new CrmError(409, "This agent is assigned to Hashmi. Clear that mapping before switching dialers.");
-      }
       throw new CrmError(404, "Active CRM agent not found.");
     }
   } catch (error) {
