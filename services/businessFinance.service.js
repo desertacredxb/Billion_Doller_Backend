@@ -49,7 +49,11 @@ async function withMt5(work, { Request = MT5Request, env = process.env } = {}) {
     const timeout = setTimeout(() => { conn.https.destroy(); reject(Error("MT5 timed out")); }, 12000);
     conn[method](...args, (error, result) => {
       clearTimeout(timeout);
-      if (error) return reject(Error("MT5 read unavailable"));
+      if (error) {
+        const code = String(error?.code || error).match(/^(\d{1,6})(?:\s|$)/)?.[1];
+        const reason = method === "Auth" ? "MT5 authentication unavailable" : "MT5 deal history unavailable";
+        return reject(Error(code ? reason + " (provider " + code + ")" : reason));
+      }
       resolve(result?.answer);
     });
   });
@@ -119,9 +123,18 @@ async function loadOwners(accounts, logins) {
 function createFinanceReport({ accounts = Account, read = withMt5, payouts = paidWithdrawals, owners = loadOwners, now = () => new Date() } = {}) {
   const cache = new Map();
   async function collect(report, range) {
+    const issues = new Set();
+    const note = error => {
+      const reason = String(error?.message || "");
+      const known = ["MT5 unavailable", "MT5 timed out", "Incomplete deal count", "Incomplete deal history", "Inconsistent deal history",
+        "Missing MT5 deal type", "Unknown trade entry", "Missing MT5 amount"];
+      issues.add(known.includes(reason) || /^MT5 (?:authentication|deal history) unavailable(?: \(provider \d{1,6}\))?$/.test(reason) ? reason : "MT5 read unavailable");
+    };
+    report.sourceIssues = [];
+    report.dailyChecked = 0;
     let logins;
     try { logins = await liveTradingIds(accounts); }
-    catch { report.state = "done"; return; }
+    catch { report.sourceIssues = ["Live account directory unavailable"]; report.state = "done"; return; }
     report.accounts = logins.length;
     let masterByLogin = new Map();
     try { if (logins.length) masterByLogin = await owners(accounts, logins); } catch { /* Unmapped activity stays visible. */ }
@@ -151,29 +164,41 @@ function createFinanceReport({ accounts = Account, read = withMt5, payouts = pai
       try {
         if (logins.length) await read(async readAccount => {
           for (const login of logins) {
+            let daily, weekly, dailyDepositCount;
             try {
-              const result = await readAccount(login, range);
-              for (const period of ["daily", "weekly"]) {
-                for (const key of ["deposits", "bonus", "pnl", "unclassifiedCredits"]) report[period][key] += result[period][key];
-              }
-              if (!Number.isSafeInteger(result.dailyDepositCount) || result.dailyDepositCount < 0) depositCountsReady = false;
-              else if (result.dailyDepositCount) {
-                const row = master(login); row.dc += result.dailyDepositCount; row.dm += result.daily.deposits;
-              }
+              ({ daily, weekly, dailyDepositCount } = await readAccount(login, range));
               report.checked++;
-            } catch { report.failed++; }
+            } catch (error) {
+              report.failed++; note(error);
+              if (+range.weekStart === +range.dayStart) continue;
+              // A failure in an earlier day of the week need not block today's ledger.
+              try { ({ daily, dailyDepositCount } = await readAccount(login, { ...range, weekStart: range.dayStart })); }
+              catch (dailyError) { note(dailyError); continue; }
+            }
+            const keys = ["deposits", "bonus", "pnl", "unclassifiedCredits"];
+            for (const key of keys) {
+              report.daily[key] += daily[key];
+              if (weekly) report.weekly[key] += weekly[key];
+            }
+            if (!Number.isSafeInteger(dailyDepositCount) || dailyDepositCount < 0) depositCountsReady = false;
+            else if (dailyDepositCount) {
+              const row = master(login); row.dc += dailyDepositCount; row.dm += daily.deposits;
+            }
+            report.dailyChecked++;
           }
         });
         report.tradingReady = report.failed === 0;
-      } catch { report.tradingReady = false; }
+      } catch (error) { note(error); report.tradingReady = false; }
+      report.dailyTradingReady = report.dailyChecked === logins.length;
     };
     await Promise.all([getPayouts(), getTrading()]);
+    report.sourceIssues = [...issues];
     const masters = [...groups.values()];
     const complete = (field, expected) => masters.every(m => Number.isSafeInteger(m[field]) && m[field] >= 0) &&
       masters.reduce((sum, m) => sum + m[field], 0) === expected;
     Object.defineProperty(report, "masterFlow", { value: {
       v: 1, platform: "BDFX", currency: "USD", day: report.day, asOf: report.asOf, masters,
-      dep: report.tradingReady && !report.daily.unclassifiedCredits && depositCountsReady && complete("dm", report.daily.deposits),
+      dep: report.dailyTradingReady && !report.daily.unclassifiedCredits && depositCountsReady && complete("dm", report.daily.deposits),
       paid: report.payoutsReady && !report.daily.unpricedPayouts && payoutCountsReady && complete("pm", report.daily.withdrawals),
     } });
     report.state = "done";
