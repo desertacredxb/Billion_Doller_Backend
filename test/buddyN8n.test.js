@@ -96,3 +96,16 @@ test("the CRM follow-up report requires the operations credential and exposes on
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), report);
 });
+
+test("company finance requires its reporting key and a valid reporting day", async t => {
+  const express = require("express"), app = express(), key = "f".repeat(40);
+  app.use(createRouter({ env: { ...env, BDFX_N8N_BUSINESS_REPORT_TOKEN: key } }));
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise(resolve => server.once("listening", resolve)); t.after(() => server.close());
+  const url = `http://127.0.0.1:${server.address().port}/company-finance`;
+  assert.equal((await fetch(url + "?day=2026-01-01")).status, 401);
+  const headers = { "X-BDFX-Business-Report-Key": key };
+  const invalid = await fetch(url + "?day=2026-02-30", { headers });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.headers.get("cache-control"), "no-store");
+});

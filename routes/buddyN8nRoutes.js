@@ -33,6 +33,37 @@ function createRouter({ env = process.env, worker = createWorker({ env }), buddy
     try { res.json(await dailyReport()); }
     catch { res.status(503).json({ code: "REPORT_UNAVAILABLE" }); }
   });
+  // Owner Finance reads the same reconciled totals as the BDFX finance screen.
+  let companyFinance;
+  router.get("/company-finance", limit(120), (req, res) => {
+    const expected = env.BDFX_N8N_BUSINESS_REPORT_TOKEN;
+    if ([env.BDFX_BUDDY_N8N_TOKEN, env.BDFX_N8N_REPORT_TOKEN].includes(expected) ||
+        !reportAuthorized(req.get("X-BDFX-Business-Report-Key"), expected)) {
+      return res.status(401).json({ code: "REPORT_AUTH_REQUIRED" });
+    }
+    const day = req.query.day;
+    const today = new Date(Date.now() + 4 * 3600000).toISOString().slice(0, 10);
+    if (Object.keys(req.query).length !== 1 || typeof day !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(Date.parse(day)) ||
+        new Date(day).toISOString().slice(0, 10) !== day || day > today) {
+      return res.status(400).json({ code: "INVALID_REPORT_PERIOD" });
+    }
+    try {
+      companyFinance ||= require("../services/businessFinance.service").createFinanceReport();
+      const report = companyFinance(day);
+      const period = row => ({
+        deposit: report.tradingReady && row.unclassifiedCredits === 0 ? row.deposits : null,
+        withdrawal: report.payoutsReady && row.unpricedPayouts === 0 ? row.withdrawals : null,
+        clientPnl: report.tradingReady ? row.pnl : null,
+        bonus: report.tradingReady ? row.bonus : null
+      });
+      const ready = report.state === "done";
+      return res.json({ source: "BDFX finance", version: 1, day, currency: "USD", unit: "cents",
+        state: report.state, asOf: report.asOf || null, weekFrom: report.weekFrom || null,
+        masterFlow: ready && report.masterFlow ? report.masterFlow : null,
+        daily: ready ? period(report.daily) : null, weekly: ready ? period(report.weekly) : null });
+    } catch { return res.status(503).json({ code: "REPORT_UNAVAILABLE" }); }
+  });
   router.get("/business-query", limit(120), async (req, res) => {
     const expected = env.BDFX_N8N_BUSINESS_REPORT_TOKEN;
     if ([env.BDFX_BUDDY_N8N_TOKEN, env.BDFX_N8N_REPORT_TOKEN].includes(expected) || !reportAuthorized(req.get("X-BDFX-Business-Report-Key"), expected)) return res.status(401).json({ code: "REPORT_AUTH_REQUIRED" });
