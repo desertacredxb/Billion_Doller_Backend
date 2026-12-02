@@ -78,3 +78,18 @@ test("the MT5 reader checks all pages and attributes each deal to its Dubai day 
   await assert.rejects(read, /Inconsistent/);
   assert.equal(destroyed, 2);
 });
+
+test("daily IB cash matches live USD totals and preserves unmapped accounts", async () => {
+  const accounts = { find: () => ({ select() { return this; }, lean: async () => [{ accountNo: 111 }, { accountNo: 222 }] }) };
+  const report = createFinanceReport({ accounts, owners: async () => new Map([["111", { id: "ib-5", name: "IB Five" }]]),
+    read: async work => work(async login => ({ daily: { ...metrics(), deposits: login === "111" ? 1000 : 300 },
+      weekly: metrics(), dailyDepositCount: 1 })),
+    payouts: async () => [{ _id: true, login: "111", count: 1, cents: 500, missing: 0 }],
+    now: () => new Date("2026-12-02T15:25:08Z") });
+  const result = report("2026-12-02"); await new Promise(setImmediate);
+  assert.equal(result.masterFlow.dep, true); assert.equal(result.masterFlow.paid, true);
+  assert.equal(result.daily.deposits, 1300); assert.equal(result.daily.withdrawals, 500);
+  assert.deepEqual(result.masterFlow.masters.find(m => m.id === "ib-5"), { id: "ib-5", name: "IB Five", dc: 1, dm: 1000, pc: 1, pm: 500 });
+  assert.equal(result.masterFlow.masters.find(m => !m.id).dm, 300);
+  assert.equal(Object.hasOwn(JSON.parse(JSON.stringify(result)), "masterFlow"), false);
+});
