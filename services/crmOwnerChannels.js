@@ -7,10 +7,10 @@ const Staff = require("../models/AdminAccount");
 const { Account, Thread, Message } = require("../models/CrmInbox");
 const { asId, CrmError, dubaiDay, staffFilter } = require("./crm.service");
 const { settings: inboxSettings } = require("./crmInboxProvider");
-const { settings: hashmiSettings } = require("./crmHashmi.service");
+const { indiaVoiceConfigured } = require("./crmIndiaVoiceConfig");
 
-const dialers = { hashmi: "hashmi", "9ance": "indiavoice" };
-const channels = new Set(["9ance", "hashmi", "telegram", "whatsapp"]);
+const dialers = { "9ance": "indiavoice" };
+const channels = new Set(["9ance", "telegram", "whatsapp"]);
 const limit = 40;
 const maxAudio = 64 * 1024 * 1024;
 
@@ -39,14 +39,14 @@ function pageOffset(value) {
 
 async function roster(key) {
   channelKey(key);
-  const agents = await Staff.find(staffFilter).select("fullName crmHashmiAgentId crmIndiaVoiceDeskphone").sort({ fullName: 1, _id: 1 }).lean();
+  const agents = await Staff.find(staffFilter).select("fullName crmIndiaVoiceAgentNumber crmIndiaVoiceDeskphone").sort({ fullName: 1, _id: 1 }).lean();
   const isDialer = Boolean(dialers[key]);
   const accounts = isDialer ? [] : await Account.find({ channel: key, agent: { $in: agents.map(a => a._id) } }).select("agent enabled").lean();
   const connected = new Set(accounts.filter(a => a.enabled).map(a => String(a.agent)));
   const configured = inboxSettings()[key];
   return agents.map(a => {
     let status;
-    if (isDialer) status = (key === "hashmi" ? a.crmHashmiAgentId : a.crmIndiaVoiceDeskphone) ? "Mapped" : "Unmapped";
+    if (isDialer) status = (indiaVoiceConfigured() && a.crmIndiaVoiceDeskphone && a.crmIndiaVoiceAgentNumber) ? "Mapped" : "9ance line pending";
     else status = !configured ? "Provider setup pending" : connected.has(String(a._id)) ? "Connected" : "Awaiting agent connection";
     return { id: a._id, name: a.fullName, status };
   });
@@ -71,7 +71,7 @@ async function entries(channel, agentId, { day, page }) {
   return { hasMore, rows: records.map(row => ({
     id: row._id, label: names.get(String(row.lead)) || row.providerCallId || "Client", at: row.occurredAt || row.updatedAt,
     ...(kind ? { connected: row.connected, talkSeconds: row.talkSeconds,
-      playable: Boolean(row.connected && (kind === "hashmi" ? row.providerCallId : recordingUrl(kind, row.recordingUrl))) } : {}),
+      playable: Boolean(row.connected && recordingUrl(kind, row.recordingUrl)) } : {}),
   })) };
 }
 
@@ -100,15 +100,7 @@ async function play(channel, agent, id, res) {
   const call = await Call.findOne({ _id: asId(id), agent: asId(agent), kind, connected: true })
     .select("providerCallId +recordingUrl").lean();
   if (!call) throw new CrmError(404, "Connected call not found.");
-  let media = recordingUrl(kind, call.recordingUrl);
-  if (kind === "hashmi" && call.providerCallId) {
-    const { token, userId } = hashmiSettings();
-    if (!token || !userId) throw new CrmError(503, "Hashmi connection is unavailable.");
-    const { data } = await axios.post("https://v4-api.deepcall.com/api/v2/CallReport/detail",
-      { userId, token, clId: call.providerCallId, rType: "rcrd" }, { timeout: 10000, maxRedirects: 0, maxContentLength: 512000 });
-    if (data?.status === "error") throw new CrmError(502, "Hashmi could not authorize recording access.");
-    media = mediaFromReport(data?.data);
-  }
+  const media = recordingUrl(kind, call.recordingUrl);
   if (!media) throw new CrmError(404, "The dialer has not supplied a playable recording.");
   const upstream = await axios.get(media, { responseType: "stream", timeout: 20000, maxRedirects: 0 });
   const contentType = String(upstream.headers["content-type"] || "").split(";")[0];

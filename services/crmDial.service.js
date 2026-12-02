@@ -1,29 +1,22 @@
 const Lead = require("../models/CrmLead");
 const Staff = require("../models/AdminAccount");
-const hashmi = require("./crmHashmi.service");
 const indiaVoice = require("./crmIndiaVoice.service");
-const { CrmError, asId, assertRequestId, staffFilter, hashmiAgentPattern: agentPattern, contactable } = require("./crm.service");
+const { CrmError, asId, assertRequestId, staffFilter, contactable } = require("./crm.service");
 
-async function dial(principal, leadId, key, request, browserUser) {
+async function dial(principal, leadId, key, browserUser) {
   assertRequestId(key);
   const id = asId(leadId);
   const assignedTo = asId(principal.id);
-  const agent = await Staff.findOne({ ...staffFilter, _id: assignedTo }).select("crmHashmiAgentId crmIndiaVoiceDeskphone crmIndiaVoiceAgentNumber crmIndiaVoiceSipUser").lean();
-  const provider = agent?.crmIndiaVoiceDeskphone && !agent.crmHashmiAgentId ? "9ance" : "hashmi";
+  const agent = await Staff.findOne({ ...staffFilter, _id: assignedTo }).select("crmIndiaVoiceDeskphone crmIndiaVoiceAgentNumber crmIndiaVoiceSipUser").lean();
+  const provider = "9ance";
+  if (!agent?.crmIndiaVoiceDeskphone || !agent.crmIndiaVoiceAgentNumber) throw new CrmError(409, "9ance line pending. Your owner can link your assigned line in the CRM.");
+  if (!indiaVoice.configured()) throw new CrmError(503, "9ance calling is awaiting provider setup.");
   const browserCall = browserUser !== undefined;
-  if (browserCall && (provider !== "9ance" || !agent.crmIndiaVoiceSipUser || agent.crmIndiaVoiceSipUser !== browserUser)) {
+  if (browserCall && (!agent.crmIndiaVoiceSipUser || agent.crmIndiaVoiceSipUser !== browserUser)) {
     throw new CrmError(409, "Refresh the CRM and connect your assigned 9ance headset.");
   }
-  if (!browserCall && provider === "9ance" && agent.crmIndiaVoiceSipUser) {
+  if (!browserCall && agent.crmIndiaVoiceSipUser) {
     throw new CrmError(409, "Use the headset in the CRM to call from this account.");
-  }
-  const config = hashmi.settings();
-  const mode = provider === "9ance" ? "live" : config.mode;
-  if (provider === "9ance") {
-    if (!indiaVoice.configured() || !agent.crmIndiaVoiceAgentNumber) throw new CrmError(503, "9ance calling is awaiting provider setup.");
-  } else {
-    if (!config.userId || !config.token) throw new CrmError(503, "Hashmi API access is not configured.");
-    if (!agentPattern.test(agent?.crmHashmiAgentId || "")) throw new CrmError(400, "Ask the owner to map your dialer account.");
   }
   const now = new Date();
   const lead = await Lead.findOneAndUpdate({
@@ -39,7 +32,10 @@ async function dial(principal, leadId, key, request, browserUser) {
     if (current.lastOutcome === "do_not_call") throw new CrmError(409, "This lead is marked Do not call back.");
     if (current.status === "closed") throw new CrmError(409, "This lead is closed.");
     if (browserCall && current.dialRequest?.key === key) throw new CrmError(409, "This call was already requested.");
-    if (current.dialRequest?.key === key) return { state: current.dialRequest.state, mode, provider: current.dialRequest.provider || "hashmi" };
+    if (current.dialRequest?.key === key) {
+      if (current.dialRequest.provider !== provider) throw new CrmError(409, "This previous call was already requested.");
+      return { state: current.dialRequest.state, mode: "live", provider };
+    }
     throw new CrmError(409, "A call request is already in progress for this lead.");
   }
   // Only the browser sends the SIP INVITE. A retry must never create a second call.
@@ -47,9 +43,7 @@ async function dial(principal, leadId, key, request, browserUser) {
   let state = "unconfirmed";
   let callId;
   try {
-    const result = provider === "9ance"
-      ? await indiaVoice.requestCall(lead.phone, agent)
-      : await hashmi.requestHashmiCall(lead.phone, agent.crmHashmiAgentId, config, request);
+    const result = await indiaVoice.requestCall(lead.phone, agent);
     state = result.state;
     callId = result.callId;
   } catch {
@@ -58,7 +52,7 @@ async function dial(principal, leadId, key, request, browserUser) {
   await Lead.updateOne({ _id: id, assignedTo, "dialRequest.key": key }, {
     $set: { "dialRequest.state": state, ...(callId ? { "dialRequest.callId": callId } : {}) },
   });
-  return { state, mode, provider };
+  return { state, mode: "live", provider };
 }
 
 module.exports = { dial };

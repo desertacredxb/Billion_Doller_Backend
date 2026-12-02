@@ -75,10 +75,11 @@ function pageNumber(value) {
 }
 
 function activeStaff(mappedOnly = false) {
-  const eligible = [{ crmHashmiAgentId: hashmiAgentPattern }];
-  if (indiaVoiceConfigured()) eligible.push({ crmIndiaVoiceDeskphone: { $type: "string" }, crmIndiaVoiceAgentNumber: { $type: "string" } });
-  const filter = mappedOnly ? { ...staffFilter, ...(eligible.length === 1 ? eligible[0] : { $or: eligible }) } : staffFilter;
-  return Staff.find(filter).select("_id fullName email crmHashmiAgentId crmIndiaVoiceDeskphone crmIndiaVoiceAgentNumber crmIndiaVoiceSipUser crmIndiaVoiceExtension").sort({ fullName: 1, _id: 1 }).lean();
+  const eligible = indiaVoiceConfigured()
+    ? { crmIndiaVoiceDeskphone: { $type: "string", $gt: "" }, crmIndiaVoiceAgentNumber: { $type: "string", $gt: "" } }
+    : { _id: { $in: [] } };
+  const filter = mappedOnly ? { ...staffFilter, ...eligible } : staffFilter;
+  return Staff.find(filter).select("_id fullName email crmIndiaVoiceDeskphone crmIndiaVoiceAgentNumber crmIndiaVoiceSipUser crmIndiaVoiceExtension").sort({ fullName: 1, _id: 1 }).lean();
 }
 
 function staffKeys(staff) {
@@ -400,10 +401,9 @@ async function progress(staff, date, now = new Date()) {
     const key = String(agent._id);
     const { verified = 0, kinds = [], logged = 0, talkSeconds = 0, lastActivityAt = null } = byCall.get(key) || {};
     const { unique = 0, repeats = 0, unresolved = 0 } = byPickup.get(key) || {};
-    const dialer = agent.crmIndiaVoiceDeskphone && !agent.crmHashmiAgentId ? "9ance" : "hashmi";
-    const dialerMapped = hashmiAgentPattern.test(agent.crmHashmiAgentId || "") ||
-      Boolean(indiaVoiceConfigured() && agent.crmIndiaVoiceDeskphone && agent.crmIndiaVoiceAgentNumber);
-    const providerReported = kinds.includes(dialer === "9ance" ? "indiavoice" : "hashmi");
+    const dialer = "9ance";
+    const dialerMapped = Boolean(indiaVoiceConfigured() && agent.crmIndiaVoiceDeskphone && agent.crmIndiaVoiceAgentNumber);
+    const providerReported = kinds.includes("indiavoice");
     return [key, { ready: byQueue.get(key) || 0, verified, connected: unique + repeats + unresolved,
       uniqueConnected: unique, logged, talkSeconds, lastActivityAt, dialer, dialerMapped, providerReported }];
   }));
@@ -456,16 +456,28 @@ async function distribute() {
   }
 }
 
+async function dataBankCounts() {
+  const [total, stock] = await Promise.all([
+    Lead.countDocuments({}).hint("_id_"),
+    Lead.aggregate([
+      { $match: unassignedFilter },
+      { $group: { _id: null, available: { $sum: 1 }, reserved: { $sum: { $cond: [{ $eq: ["$manualDistributionOnly", true] }, 1, 0] } } } },
+    ]),
+  ]);
+  const { available = 0, reserved = 0 } = stock[0] || {};
+  return { total, available, autoAvailable: available - reserved };
+}
+
 async function overview(principal, day) {
   const date = dubaiDay(day);
   const owner = principal.adminRole === "owner";
   const team = canViewTeam(principal) || (principal.permissions?.includes("crm_team") && !principal.permissions.includes("crm"));
   const staff = team ? await activeStaff() : await Staff.find(staffFilter).where("_id").equals(principal.id)
-    .select("_id fullName crmHashmiAgentId crmIndiaVoiceDeskphone crmIndiaVoiceAgentNumber crmIndiaVoiceSipUser crmIndiaVoiceExtension").lean();
+    .select("_id fullName crmIndiaVoiceDeskphone crmIndiaVoiceAgentNumber crmIndiaVoiceSipUser crmIndiaVoiceExtension").lean();
   const ids = staff.map(agent => agent._id);
   const [stats, bank, pending, followUps, shifts] = await Promise.all([
     progress(staff, date),
-    team ? Lead.countDocuments(bankFilter) : null,
+    team ? dataBankCounts() : null,
     team ? Lead.countDocuments({ assignmentPending: true, ...contactable }) : null,
     team ? countFollowUps(ids, date, new Date()) : [],
     attendance.report(ids, date),
@@ -475,12 +487,12 @@ async function overview(principal, day) {
     day: date.day,
     target: TARGET,
     owner,
-    bank,
+    bank: bank?.autoAvailable ?? null,
+    dataBank: bank,
     pending,
     agents: staff.map(agent => ({
       id: String(agent._id),
       name: agent.fullName || agent.email,
-      hashmiId: owner || !team ? agent.crmHashmiAgentId || "" : "",
       ...(agent.crmIndiaVoiceSipUser && (owner || !team) ? { indiaVoiceSipUser: agent.crmIndiaVoiceSipUser } : {}),
       ...(owner ? { indiaVoiceDeskphone: agent.crmIndiaVoiceDeskphone || "", indiaVoiceExtension: agent.crmIndiaVoiceExtension || "", indiaVoiceAgentNumber: agent.crmIndiaVoiceAgentNumber || "" } : {}),
       attendance: shifts.get(String(agent._id)) || null,
@@ -504,12 +516,13 @@ async function followUpReport(now = new Date()) {
   const date = dubaiDay(undefined, now);
   const staff = await activeStaff();
   const ids = staff.map(agent => agent._id);
-  const [stats, followUps] = await Promise.all([
+  const [stats, followUps, dataBank] = await Promise.all([
     progress(staff, date, now),
     countFollowUps(ids, date, now),
+    dataBankCounts(),
   ]);
   const due = new Map(followUps.map(row => [String(row._id), row]));
-  return { day: date.day, checkedAt: now.toISOString(), target: TARGET, agents: staff.map(agent => {
+  return { day: date.day, checkedAt: now.toISOString(), dataBank, target: TARGET, agents: staff.map(agent => {
     const id = String(agent._id);
     const { verified, logged, connected, uniqueConnected, dialer, dialerMapped, providerReported } = stats.get(id);
     return { name: agent.fullName || "CRM caller", verified, logged, connected, uniqueConnected, dialer, dialerMapped, providerReported,
