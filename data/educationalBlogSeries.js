@@ -110,5 +110,48 @@ const posts = [
 <p>Use the <a href="/platform">platform guide</a> for setup information and the <a href="/help-centre">Help Centre</a> for navigation questions. The aim is a clearer record of what happened and what remains to be learned.</p>
 <h2>Further reading</h2><p><a href="https://www.metatrader5.com/en/terminal/help/startworking/interface">MetaQuotes: platform interface and Toolbox</a></p>`,
   },
+  {
+    slug: "mt5-history-orders-deals-positions",
+    title: "Why one trade can appear several times in MT5 history",
+    category: "MetaTrader 5", tags: ["account history","orders","deals"],
+    shortDescription: "Trace a demo position from entry to exit and learn which history view answers questions about instructions, fills and remaining volume.",
+    content: `<p>You remember opening one demo position and closing it later. When you look in History, you see several rows. Before counting those rows as separate trades, decide what you want to count. MetaTrader 5 records the instruction you sent, the executions that followed and the position those executions affected. Each tells a different part of the story.</p>
+<h2>Follow one example</h2>
+<p>Imagine your demo history shows an entry for 0.10 lot, followed by exits for 0.04 and 0.06 lot. Write the volumes on three lines. After the first exit, 0.06 lot remains. After the second exit, the remaining volume is zero. In this example you closed one position in two parts. The two exit records are exactly what you would expect to find.</p>
+<h2>Choose the view that answers your question</h2>
+<p>In the desktop terminal, open History in the Toolbox and choose a date range that covers both the entry and the exits. Use the orders view to review the instructions and their final states. Use the deals view to inspect the volume and price of each execution. Where a group of executions belongs together, the positions view can help you follow the complete position.</p>
+<p>If an entry seems to be missing, widen the date range before making a correction to your notes. A position opened on Friday and closed on Monday crosses two calendar weeks. A report beginning on Monday may show the exit without the earlier entry.</p>
+<h2>Keep a record you can check again</h2>
+<p>For your practice example, write down the symbol, dates, volume and ticket references from the same demo account. Give the total a clear label such as “two exit deals” or “one closed position.” That label lets another reader reproduce your count without guessing what a row represents. If you need help interpreting a display, describe the view and date range in the <a href="/help-centre">BDFX Help Centre</a>.</p>
+<p><a href="https://www.metatrader5.com/en/terminal/help/trading/performing_deals">MetaQuotes guide to orders, positions and trading history</a></p>`,
+  },
+  {
+    slug: "mt5-chart-templates-for-a-demo-workspace",
+    title: "Save a chart layout you can recognise in MT5",
+    category: "MetaTrader 5", tags: ["chart templates","demo account","chart settings"],
+    shortDescription: "Build a simple chart template on a demo terminal, apply it to a second chart and check which details still belong to each chart.",
+    content: `<p>Suppose you keep two demo charts open and take notes on both. One uses dark candles on a light background, while the other uses a line chart. The difference can make it hard to compare what you wrote with what you see the next day. A named chart template gives you a familiar starting point whenever you open another chart.</p>
+<h2>Start with a layout you can explain</h2>
+<p>In the desktop terminal, open a demo chart and choose a chart type, a readable background and colours you can distinguish at a glance. For a first exercise, keep the chart simple. If an indicator or an automated program is attached, decide whether it belongs in the template. A template can carry those settings along when you apply it elsewhere.</p>
+<p>Open the chart’s context menu and use the option to save a template. Choose a descriptive new name such as Practice Candles Light. Using a new name lets you compare this version with an earlier layout later. In a notebook, record the template name and the two or three visible changes you expect it to make.</p>
+<h2>Test the saved template on another chart</h2>
+<p>Open a second demo chart. Write its symbol and timeframe at the top of your note, then load your saved template from its chart menu. Compare the candle style and colours with your first chart. Read the symbol and timeframe from the second chart again before taking a screenshot. Similar layouts can make two different instruments look surprisingly alike.</p>
+<p>Keep a small reference image alongside the template name. When you revisit the layout, use that image to tell an intentional design change from an accidental one. You can explore more platform topics in <a href="/education">BDFX Education</a>.</p>
+<p><a href="https://www.metatrader5.com/en/terminal/help/charts_advanced/templates_profiles">MetaQuotes instructions for templates and profiles</a></p>`,
+  },
+  {
+    slug: "organise-a-demo-watchlist-in-mt5",
+    title: "Build a short Market Watch list in MT5",
+    category: "MetaTrader 5", tags: ["Market Watch","symbols","platform basics"],
+    shortDescription: "Practise finding an exact symbol, arranging a short watchlist and recording enough detail to recognise the same instrument later.",
+    content: `<p>A long list of symbols can make a simple platform exercise surprisingly slow. You may remember part of an instrument’s name and still open the wrong chart. A short Market Watch list gives you a manageable set to work with while you learn the desktop terminal. This exercise uses a demo account and needs no orders.</p>
+<h2>Choose three symbols for a practice list</h2>
+<p>Pick three instruments already available on your demo server. Copy the exact displayed name of each into a note, including any suffix. Next to each name, write one reason for including it in the exercise. For example, you might want to practise finding the symbol’s description or checking which price columns appear in Market Watch.</p>
+<p>Open the Symbols dialogue from Market Watch. Search for one of your names, inspect its description and show the matching symbol. Repeat for the remaining two. If two search results look alike, compare the full names before adding either one. Keep the names as the platform displays them so that you can find the same entries later.</p>
+<h2>Make the list easy to read</h2>
+<p>Use the Market Watch context menu to choose the columns you want for the exercise. Start with the symbol and the bid and ask fields. Read across a single row before moving to the next. You can practise identifying fields without recording rapidly changing prices or drawing conclusions from a single quote.</p>
+<p>Finish by opening a chart from one row and matching its displayed symbol to your written note. If they differ, correct the note or the selection before saving a screenshot. A useful practice record is short enough to repeat on another day and precise enough to identify the same instrument. More introductory material is available in <a href="/education">BDFX Education</a>.</p>
+<p><a href="https://www.metatrader5.com/en/terminal/help/trading/market_watch">MetaQuotes guide to Market Watch</a></p>`,
+  },
 ];
 module.exports = posts.map(post => ({ ...post, author: "Billion Dollar FX", coverImage: "https://www.billiondollarfx.com/social-card.png", coverAlt: `Billion Dollar FX learning guide: ${post.title}`, faqs: [], allowComments: false }));
