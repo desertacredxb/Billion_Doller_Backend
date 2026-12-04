@@ -1,3 +1,4 @@
+const User = require("../models/User");
 const Account = require("../models/account.model");
 const { createMt5ReadService, loginOk } = require("../services/bdfxMt5Read.service");
 // The live reader accepts one MT5 request at a time. Queue overlapping admin pages
@@ -19,6 +20,26 @@ function createBalanceQueue(read) {
 }
 const readBalance = createBalanceQueue(createMt5ReadService());
 
+async function balanceDirectory(req, res, next) {
+  res.set("Cache-Control", "private, no-store");
+  const page = Number(req.query.page || 1);
+  const search = req.query.search ?? "";
+  if (!Number.isSafeInteger(page) || page < 1 || page > 1000000 || typeof search !== "string" || search.length > 100) {
+    return res.status(400).json({ message: "Enter a valid page or client name." });
+  }
+  try {
+    const term = search.trim();
+    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const filter = term ? { fullName: { $regex: escaped, $options: "i" } } : {};
+    const limit = 20;
+    const [rows, total] = await Promise.all([
+      User.find(filter).select("_id fullName").sort({ createdAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+      User.countDocuments(filter),
+    ]);
+    return res.json({ rows, total, limit });
+  } catch (error) { next(error); }
+}
+
 async function clientBalances(req, res, next) {
   res.set("Cache-Control", "private, no-store");
   const { clientId, login } = req.params;
@@ -26,6 +47,7 @@ async function clientBalances(req, res, next) {
     return res.status(400).json({ message: "Invalid client or MT5 account." });
   }
   const scope = { user: clientId, accountType: "LIVE", userType: "CLIENT" };
+  if (req.principal?.adminRole === "manager" && !req.principal.permissions?.includes("finance")) scope.currency = "USD";
   try {
     if (login === undefined) {
       const accounts = await Account.find(scope).select("accountNo currency -_id").sort({ accountNo: 1 }).lean();
@@ -42,4 +64,4 @@ async function clientBalances(req, res, next) {
   } catch (error) { next(error); }
 }
 
-module.exports = { clientBalances, createBalanceQueue };
+module.exports = { balanceDirectory, clientBalances, createBalanceQueue };
