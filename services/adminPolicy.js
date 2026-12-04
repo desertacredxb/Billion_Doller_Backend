@@ -1,5 +1,5 @@
 const normalizeEmail = value => typeof value === "string" ? value.trim().toLowerCase() : "";
-const PERMISSIONS = ["clients", "partners", "finance", "support", "enquiries", "content", "reports", "crm", "website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view", "crm_assign"];
+const PERMISSIONS = ["clients", "partners", "finance", "support", "enquiries", "content", "reports", "crm", "website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view", "crm_assign", "ib_approval"];
 function canAssignCrm(principal) {
   return principal?.adminRole === "owner" ||
     (principal?.adminRole === "manager" && principal.permissions?.includes("crm_assign") === true);
@@ -28,6 +28,8 @@ function permissionForRequest(req) {
   if (req.method === "GET" && ["/api/crm/lead-assignments", "/api/crm/client-assignments"].includes(path)) return "crm_assign";
   if (req.method === "PATCH" && /^\/api\/crm\/(?:client-assignments\/[a-f\d]{24}|leads\/[a-f\d]{24}\/assignment)$/i.test(path)) return "crm_assign";
   if (req.method === "GET" && path === "/api/crm/client-financials") return "session"; // The handler checks each requested assignment or directory grant.
+  if ((req.method === "GET" && path === "/api/ib") ||
+      (req.method === "PUT" && /^\/api\/ib\/[^/]+\/approve$/.test(path))) return "ib_approval";
   if (path === "/api/analytics/report") return "website_analytics";
   if ((req.method === "PATCH" && /^\/api\/auth\/users\/[a-f\d]{24}\/portal-access$/i.test(path)) ||
       (req.method === "GET" && path === "/api/auth/portal-review-client")) return "portal_approval";

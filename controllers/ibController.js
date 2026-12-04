@@ -137,16 +137,25 @@ const registerIB = async (req, res) => {
 /**
  * 📌 Get All IB Requests (Admin Side)
  */
+function canApproveApplication(principal, ib, providerEnabled) {
+  if (!principal?.isAdmin) return false;
+  if (principal.adminRole === "owner") return true;
+  if (principal.adminRole !== "manager") return false;
+  return principal.permissions?.includes("ib_approval") ||
+    (providerEnabled && ib.approvalProvider !== "veriff" && principal.permissions?.includes("partners"));
+}
+
 const getAllIBRequests = async (req, res) => {
   try {
     const ibRequests = await IB.find().sort({ createdAt: -1 });
     const users = await User.find({ email: { $in: ibRequests.map(ib => ib.email) } })
       .select("email commission isVerified isKycVerified kycProvider residenceCountry nationality phone veriff.status veriff.reasonCode veriff.mode veriff.sessionId +veriff.integrationKeyHash +kycManualReview").lean();
     const usersByEmail = new Map(users.map(user => [user.email, user]));
-    const config = veriff.isEnabled() && ibRequests.some(ib => ib.approvalProvider === "veriff") ? veriff.getConfig() : null;
+    const providerEnabled = veriff.isEnabled();
+    const config = providerEnabled && ibRequests.some(ib => ib.approvalProvider === "veriff") ? veriff.getConfig() : null;
     const result = ibRequests.map(ib => {
       const user = usersByEmail.get(ib.email);
-      return { ...ib.toObject(), ...applicationDetails(ib, user, config), ...(!config && { approvalProvider: "manual" }), commission: user?.commission ?? null };
+      return { ...ib.toObject(), canApprove: !!canApproveApplication(req.principal, ib, providerEnabled), ...applicationDetails(ib, user, config), ...(!config && { approvalProvider: "manual" }), commission: user?.commission ?? null };
     });
 
     res.json(result);
@@ -165,8 +174,12 @@ const approveIBByEmail = async (req, res) => {
 
     const ib = await IB.findOne({ email });
     if (!ib) return res.status(404).json({ message: "IB request not found" });
-    if (!veriff.isEnabled()) {
-      if (req.principal?.adminRole !== "owner") return res.status(403).json({ message: "Only an owner can approve an IB application." });
+    const providerEnabled = veriff.isEnabled();
+    if (!canApproveApplication(req.principal, ib, providerEnabled)) {
+      return res.status(403).json({ message: "IB approval permission is required." });
+    }
+    const delegatedReview = req.principal.adminRole === "manager" && req.principal.permissions.includes("ib_approval");
+    if (!providerEnabled || (delegatedReview && ib.approvalProvider !== "veriff")) {
       const result = await User.db.transaction(async session => {
         const user = await User.findOne({ email }).session(session);
         if (!user || !user.isVerified || !user.isKycVerified || [user.nationality, user.residenceCountry, user.country].some(isUae) ||
@@ -190,7 +203,6 @@ const approveIBByEmail = async (req, res) => {
       return res.json({ message: "IB approved after identity review.", referralCode: result.code });
     }
     if (ib.approvalProvider === "veriff") {
-      if (req.principal?.adminRole !== "owner") return res.status(403).json({ message: "Only an owner can approve an IB application using reviewed KYC." });
       const result = await ibAutoApproval.syncUser(ib.user, { reconsiderRejected: true });
       if (result.status !== "approved") return res.status(409).json({ message: result.statusReason || "IB approval requires valid live identity verification or a recorded owner KYC approval, plus the normal eligibility checks." });
       req.auditEvent = "ib:approved-from-reviewed-kyc"; req.auditTargetId = String(ib._id);
