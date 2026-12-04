@@ -4,13 +4,29 @@ const User = require("../models/User");
 const Lead = require("../models/CrmLead");
 const { registrationLead } = require("./crmRegistrationIntake.service");
 const Account = require("../models/account.model");
-const { asId, activeStaff, CrmError, pageNumber, searchFilter } = require("./crm.service");
+const { asId, activeStaff, CrmError, pageNumber, searchFilter, transferableLead } = require("./crm.service");
 
 const idOf = value => value == null ? null : String(value);
 const binding = ids => ({ $or: [{ registrationUserId: { $in: ids } }, { clientId: { $in: ids } }] });
 function associated(lead) {
   if (lead.clientId && lead.registrationUserId && String(lead.clientId) !== String(lead.registrationUserId)) return null;
   return idOf(lead.registrationUserId || lead.clientId);
+}
+
+const agentOption = a => ({ id: String(a._id), name: a.fullName || a.email });
+
+async function listLeads(query) {
+  const page = pageNumber(query.page), limit = 25;
+  const filter = { ...transferableLead, ...searchFilter(query.search) };
+  if (query.agent === "unassigned") filter.assignedTo = null;
+  else if (query.agent) filter.assignedTo = asId(query.agent);
+  const [leads, total, staff] = await Promise.all([
+    Lead.find(filter).select("leadId contactName registrationName name phone assignedTo")
+      .sort({ _id: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+    Lead.countDocuments(filter), activeStaff(true),
+  ]);
+  return { rows: leads.map(l => ({ id: String(l._id), leadId: l.leadId, name: l.contactName || l.registrationName || l.name,
+    phone: l.phone, assignedTo: idOf(l.assignedTo) })), total, page, limit, agents: staff.map(agentOption) };
 }
 
 async function options(ids) {
@@ -26,7 +42,7 @@ async function options(ids) {
     const key = associated(lead);
     if (key && key in assignments && !assignments[key]) assignments[key] = idOf(lead.assignedTo);
   }
-  return { assignments, agents: staff.map(a => ({ id: String(a._id), name: a.fullName || a.email })) };
+  return { assignments, agents: staff.map(agentOption) };
 }
 
 async function assign(userId, body) {
@@ -87,4 +103,4 @@ async function mine(principal, query) {
   return { rows: rows.map(u => ({ id: String(u._id), name: u.fullName, email: u.email, phone: u.phone })), total, page, limit };
 }
 
-module.exports = { options, assign, transfer, mine };
+module.exports = { options, assign, transfer, mine, listLeads };

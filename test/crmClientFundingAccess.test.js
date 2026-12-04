@@ -55,3 +55,36 @@ test("user assignment moves its linked lead and portfolio atomically and preserv
   await assert.rejects(mine({adminRole:"manager",permissions:["crm_view"]},{}),{status:403});
   await assert.rejects(options(Array(102).fill(id).join(",")),{status:400});
 });
+
+
+test("delegated assignment grants only the directory and assignment endpoints", () => {
+  const { canAssignCrm } = require("../services/adminPolicy");
+  for (const path of ["/lead-assignments", "/client-assignments?ids=" + id])
+    assert.equal(permissionForRequest({ method: "GET", originalUrl: "/api/crm" + path }), "crm_assign");
+  for (const path of ["/client-assignments/" + id, "/leads/" + id + "/assignment"])
+    assert.equal(permissionForRequest({ method: "PATCH", originalUrl: "/api/crm" + path }), "crm_assign");
+  for (const [method, path] of [["POST", "/distributions"], ["PATCH", "/team/" + id + "/9ance"], ["PATCH", "/team/" + id + "/ib"], ["PATCH", "/leads/" + id + "/name"]])
+    assert.notEqual(permissionForRequest({ method, originalUrl: "/api/crm" + path }), "crm_assign");
+  assert.equal(canAssignCrm({ adminRole: "manager", permissions: ["crm", "crm_view", "crm_team"] }), false);
+  assert.equal(canAssignCrm({ adminRole: "manager", permissions: ["crm_assign"] }), true);
+  assert.equal(canAssignCrm({ adminRole: "owner" }), true);
+});
+
+test("the assignment directory returns an eligible filtered list and only handover fields", async t => {
+  const { listLeads } = require("../services/crmClientAssignment");
+  const sample = { _id: id, leadId: "TEST-LEAD", contactName: "Test lead", phone: "+10000000000", assignedTo: null, lastNote: "private" };
+  t.mock.method(Staff, "find", () => query([{ _id: staffId, fullName: "Agent", crmIndiaVoiceSipUser: "omit" }]));
+  let filter;
+  t.mock.method(Lead, "find", f => {
+    filter = f;
+    const q = query([sample]); q.skip = () => q;
+    return q;
+  });
+  t.mock.method(Lead, "countDocuments", async () => 1);
+  const data = await listLeads({ page: 1, search: "TEST", agent: "unassigned" });
+  assert.equal(filter.assignedTo, null);
+  assert.equal(filter.status.$ne, "closed");
+  assert.deepEqual(filter.lastOutcome.$nin, ["do_not_call", "number_not_in_use"]);
+  assert.deepEqual(data.agents, [{ id: staffId, name: "Agent" }]);
+  assert.deepEqual(data.rows, [{ id, leadId: "TEST-LEAD", name: "Test lead", phone: "+10000000000", assignedTo: null }]);
+});

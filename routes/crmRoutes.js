@@ -162,15 +162,18 @@ router.patch("/team/:id/9ance", access.owner, run(async (req, res) => {
   req.auditDetails = { agent: req.params.id };
   res.json({ saved: true });
 }));
-router.get("/client-assignments", access.owner, run(async (req, res) => res.json(await clientAssignments.options(req.query.ids))));
+const { canAssignCrm } = require("../services/adminPolicy");
+const assignmentAccess = (req, res, next) => canAssignCrm(req.principal) ? next() : res.sendStatus(403);
+router.get("/lead-assignments", assignmentAccess, run(async (req, res) => res.json(await clientAssignments.listLeads(req.query))));
+router.get("/client-assignments", assignmentAccess, run(async (req, res) => res.json(await clientAssignments.options(req.query.ids))));
 router.get("/my-assigned-users", run(async (req, res) => res.json(await clientAssignments.mine(req.principal, req.query))));
-router.patch("/client-assignments/:id", access.owner, run(async (req, res) => {
+router.patch("/client-assignments/:id", assignmentAccess, run(async (req, res) => {
   const result = await clientAssignments.assign(req.params.id, req.body);
   req.auditEvent = "crm:client-assigned";
   req.auditDetails = { clientId: req.params.id, agent: result.assignedTo };
   res.json(result);
 }));
-router.patch("/leads/:id/assignment", access.owner, run(async (req, res) => {
+router.patch("/leads/:id/assignment", assignmentAccess, run(async (req, res) => {
   const result = await clientAssignments.transfer(req.principal, req.params.id, req.body);
   req.auditEvent = "crm:lead-transferred";
   req.auditDetails = { leadId: req.params.id, agent: result.assignedTo };

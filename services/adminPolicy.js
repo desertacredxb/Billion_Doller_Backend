@@ -1,5 +1,9 @@
 const normalizeEmail = value => typeof value === "string" ? value.trim().toLowerCase() : "";
-const PERMISSIONS = ["clients", "partners", "finance", "support", "enquiries", "content", "reports", "crm", "website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view"];
+const PERMISSIONS = ["clients", "partners", "finance", "support", "enquiries", "content", "reports", "crm", "website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view", "crm_assign"];
+function canAssignCrm(principal) {
+  return principal?.adminRole === "owner" ||
+    (principal?.adminRole === "manager" && principal.permissions?.includes("crm_assign") === true);
+}
 function canApproveTrading(principal) {
   return principal?.isAdmin === true && (principal.adminRole === "owner" ||
     (principal.adminRole === "manager" && principal.permissions?.includes("trading_approval") === true));
@@ -21,6 +25,8 @@ function permissionForRequest(req) {
   if (["GET", "HEAD"].includes(req.method) && (path === "/api/mt5/balance-directory" ||
       /^\/api\/mt5\/clients\/[a-f\d]{24}\/balances(?:\/[1-9]\d{3,11})?$/i.test(path))) return "client_balances";
   if (req.method === "GET" && /^\/api\/crm\/ib-reports(?:\/|$)/.test(path)) return "ib_funding_view";
+  if (req.method === "GET" && ["/api/crm/lead-assignments", "/api/crm/client-assignments"].includes(path)) return "crm_assign";
+  if (req.method === "PATCH" && /^\/api\/crm\/(?:client-assignments\/[a-f\d]{24}|leads\/[a-f\d]{24}\/assignment)$/i.test(path)) return "crm_assign";
   if (path === "/api/analytics/report") return "website_analytics";
   if ((req.method === "PATCH" && /^\/api\/auth\/users\/[a-f\d]{24}\/portal-access$/i.test(path)) ||
       (req.method === "GET" && path === "/api/auth/portal-review-client")) return "portal_approval";
@@ -33,4 +39,4 @@ function permissionForRequest(req) {
   if (module === "auth") return /bank/i.test(path) ? "finance" : "clients";
   return { mt5: "finance", moneyplant: "finance", payment: "finance", ib: "partners", brokers: "partners", deals: "reports", tickets: "support", "support-chat": "support", blogs: "content", enquiries: "enquiries", operations: "reports", analytics: "owner", ai: "clients", crm: "crm" }[module] || "owner";
 }
-module.exports = { normalizeEmail, PERMISSIONS, ownerEmails, roleFor, permissionForRequest, canApproveTrading, canApprovePortal };
+module.exports = { normalizeEmail, PERMISSIONS, ownerEmails, roleFor, permissionForRequest, canApproveTrading, canApprovePortal, canAssignCrm };
