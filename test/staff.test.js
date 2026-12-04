@@ -73,7 +73,7 @@ test("configured bootstrap managers get separate identities without passwords or
   await run();
   assert.equal(state.row.email, "manager@example.invalid");
   assert.equal(state.row.invitedBy, ownerId);
-  assert.deepEqual(state.row.permissions, PERMISSIONS.filter(permission => !["website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view", "crm_assign"].includes(permission)));
+  assert.deepEqual(state.row.permissions, PERMISSIONS.filter(permission => !["website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view", "crm_assign", "ib_approval"].includes(permission)));
   assert.equal(state.entries[0].details.permissions.includes("website_analytics"), false);
   assert.equal(state.row.passwordHash, undefined); assert.equal(state.entries.length, 1);
   state.row.enabled = false; await run();
@@ -134,5 +134,18 @@ test("portal reviewer has exact lookup and portal decisions without general clie
     const res = response();
     await reviewer.principal(managerRequest(path, { method }), res, () => { passed = true; });
     assert.equal(passed, expected, path);
+  }
+});
+
+test("IB reviewers can list and approve applications without partner administration or finance", async () => {
+  const reviewer = accessFor({ ...manager(), permissions: ["ib_approval"] });
+  for (const [method, path, expected] of [
+    ["GET", "/api/ib", true], ["PUT", "/api/ib/client%40example.invalid/approve", true],
+    ["PUT", "/api/ib/client%40example.invalid/reject", false], ["POST", "/api/ib/update-commission", false],
+    ["GET", "/api/payment/history", false], ["GET", "/api/staff", false],
+  ]) {
+    let allowed = false;
+    await reviewer.principal(managerRequest(path, { method }), response(), () => { allowed = true; });
+    assert.equal(allowed, expected, path);
   }
 });

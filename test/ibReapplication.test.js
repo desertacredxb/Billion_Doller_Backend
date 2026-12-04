@@ -43,7 +43,7 @@ test("an owner can explicitly approve from reviewed KYC; managers cannot trigger
   const { user, requests } = setup(t);
   const denied = response(); await controller.approveIBByEmail({ params: { email: user.email }, principal: { adminRole: "manager" } }, denied);
   assert.equal(denied.code, 403); assert.equal(requests.length, 0);
-  const accepted = response(); const req = { params: { email: user.email }, principal: { adminRole: "owner" } };
+  const accepted = response(); const req = { params: { email: user.email }, principal: { adminRole: "owner", isAdmin: true } };
   await controller.approveIBByEmail(req, accepted); assert.equal(accepted.code, 200);
   assert.equal(requests[0].options.reconsiderRejected, true); assert.equal(req.auditTargetId, "synthetic-ib");
 });
@@ -63,4 +63,45 @@ test("an existing IB application can be resubmitted to BDFX review with Veriff o
   assert.equal(broker.status, "pending");
   assert.equal(res.data.verificationRequired, false);
   assert.equal(requests.length, 0);
+});
+
+test("delegated IB approval uses the same reviewed application and audit target as the owner", async t => {
+  const { user, broker, requests } = setup(t);
+  const principal = { isAdmin: true, adminRole: "manager", permissions: ["ib_approval"] };
+  const req = { params: { email: user.email }, principal };
+  const denied = response();
+  await controller.approveIBByEmail({ ...req, principal: { ...principal, permissions: ["partners"] } }, denied);
+  assert.equal(denied.code, 403);
+  const accepted = response();
+  await controller.approveIBByEmail(req, accepted);
+  assert.equal(accepted.code, 200);
+  assert.equal(requests.length, 1);
+  assert.equal(req.auditTargetId, broker._id);
+
+  // A manual review can never substitute for the client's verified identity.
+  broker.approvalProvider = "manual";
+  broker.status = "approved";
+  broker.referralCode = "IBSYNTHETIC";
+  t.mock.method(User.db, "transaction", async callback => callback({}));
+  t.mock.method(User, "findOne", () => ({ session: async () => user }));
+  const update = t.mock.method(IB, "updateOne", async () => ({ matchedCount: 1 }));
+  t.mock.method(User, "updateOne", async () => ({ matchedCount: 1 }));
+  for (const providerEnabled of [false, true]) {
+    veriff.isEnabled = () => providerEnabled;
+    user.isKycVerified = false;
+    const pending = response();
+    await controller.approveIBByEmail(req, pending);
+    assert.equal(pending.code, 409);
+    user.isKycVerified = true;
+    user.residenceCountry = "United Arab Emirates";
+    const restricted = response();
+    await controller.approveIBByEmail(req, restricted);
+    assert.equal(restricted.code, 409);
+    user.residenceCountry = "India";
+    const reviewed = response();
+    await controller.approveIBByEmail(req, reviewed);
+    assert.equal(reviewed.code, 200);
+    assert.equal(reviewed.data.referralCode, broker.referralCode);
+  }
+  assert.equal(update.mock.callCount(), 2);
 });

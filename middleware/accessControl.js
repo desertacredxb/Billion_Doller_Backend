@@ -26,7 +26,9 @@ function createAccessControl({ users = User, accounts = Account, tickets = Ticke
         const crmRead = (required === "crm_view" && permissions.includes("crm")) ||
           (required === "crm_team" && (permissions.includes("crm") || permissions.includes("crm_view")));
         const financeRead = required === "client_balances" && permissions.includes("finance");
-        if (role !== "owner" && required !== "session" && !permissions.includes(required) && !crmRead && !financeRead) return deny(res);
+        // Existing partner managers can list requests. Approval also checks the policy for that application.
+        const partnerReview = required === "ib_approval" && permissions.includes("partners");
+        if (role !== "owner" && required !== "session" && !permissions.includes(required) && !crmRead && !financeRead && !partnerReview) return deny(res);
       } else {
         const id = token.id || token.userId;
         if (typeof id !== "string" || !id) return deny(res, 401);
