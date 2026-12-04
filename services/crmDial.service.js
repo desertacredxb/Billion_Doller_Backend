@@ -8,13 +8,17 @@ const indiaVoice = require("./crmIndiaVoice.service");
 const { CrmError, asId, assertRequestId, staffFilter, contactable, bankFilter, ensureCrmIndexes } = require("./crm.service");
 
 async function claimDialPadNumber(phone, assignedTo, request, available) {
-  const unavailable = () => new CrmError(409, "This number is unavailable for calling from your CRM account.");
   // A client can already have an assigned agent before registration intake creates their lead.
   const matches = await User.find({ phone: { $in: [identity.phonePattern(phone), identity.legacyNationalPattern(phone)] } })
     .select("+crmAssignedAgent +crmFormerAgents country residenceCountry nationality").lean();
-  if (matches.some(user => (user.crmAssignedAgent && String(user.crmAssignedAgent) !== String(assignedTo)) ||
-    (String(user.crmAssignedAgent) !== String(assignedTo) && user.crmFormerAgents?.some(agent => String(agent) === String(assignedTo))) ||
-    [user.country, user.residenceCountry, user.nationality].some(isUae))) throw unavailable();
+  if (matches.some(user => [user.country, user.residenceCountry, user.nationality].some(isUae))) {
+    throw new CrmError(409, "UAE contacts are excluded from CRM calling.");
+  }
+  const owners = [...new Set(matches.map(user => user.crmAssignedAgent).filter(Boolean).map(String))];
+  const former = matches.some(user => user.crmFormerAgents?.some(agent => String(agent) === String(assignedTo)));
+  // Keep existing registered ownership even if the website intake has not created a lead yet.
+  const recipient = owners.length === 1 ? asId(owners[0]) : !owners.length && !former ? assignedTo : null;
+  const assignment = recipient ? { assignedTo: recipient, assignedAt: request.startedAt } : { manualDistributionOnly: true };
 
   await ensureCrmIndexes(Lead);
   try {
@@ -24,14 +28,23 @@ async function claimDialPadNumber(phone, assignedTo, request, available) {
       phone, ...bankFilter, assignmentPending: { $ne: true }, crmFormerAgents: { $ne: assignedTo },
       lastOutcome: { $nin: ["do_not_call", "number_not_in_use"] }, ...available,
     }, {
-      $set: { assignedTo, assignedAt: request.startedAt, assignmentPending: false, dialRequest: request },
+      $set: { ...assignment, assignmentPending: false, dialRequest: request },
       $setOnInsert: { leadId: "BDFX-" + randomUUID(), phone, source: "CRM dial pad", status: "new" },
     }, { upsert: true, new: true }).select("phone").lean();
     return { phone: lead.phone };
   } catch (error) {
-    if (error.code === 11000 && (error.keyPattern?.phone || error.keyValue?.phone)) throw unavailable();
-    throw error;
+    if (error.code !== 11000 || !(error.keyPattern?.phone || error.keyValue?.phone)) throw error;
   }
+  // A typed number may be called without taking its lead or gaining access to its contact record.
+  const existing = await Lead.findOneAndUpdate({
+    phone, status: { $ne: "closed" }, lastOutcome: { $nin: ["do_not_call", "number_not_in_use"] }, ...available,
+  }, { $set: { dialRequest: request } }, { new: true }).select("_id").lean();
+  if (existing) return { phone };
+  const record = await Lead.findOne({ phone }).select("status lastOutcome").lean();
+  if (record?.status === "closed" || ["do_not_call", "number_not_in_use"].includes(record?.lastOutcome)) {
+    throw new CrmError(409, "This number is closed or marked not to call.");
+  }
+  throw new CrmError(409, "A call to this number was just requested. Wait a moment before retrying.");
 }
 
 async function dialNumber(principal, value, key, browserUser) {

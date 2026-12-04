@@ -1,3 +1,4 @@
+const { normalizePhone } = require("../utils/registrationIdentity");
 const Lead = require("../models/CrmLead");
 const User = require("../models/User");
 const Call = require("../models/CrmCall");
@@ -118,6 +119,11 @@ function protectStaffContacts(load = responseContacts) {
       const staff = principal?.adminRole === "manager";
       const ibPortal = principal?.isAdmin === false && path.startsWith("/api/ib/");
       if ((!staff && !ibPortal) || !body || path === "/api/auth/admin/session" || path === "/api/crm/overview") return send(body);
+      // Only echo a manually supplied dial-pad number after the dialer authorizes it.
+      // Lookups by lead ID and every other contact-bearing response still use normal masking.
+      if (staff && req.method === "POST" && path === "/api/crm/browser-dial" && !req.body?.leadId &&
+          Object.keys(body).length === 1 && typeof body.phone === "string" &&
+          body.phone === normalizePhone(req.body?.phone)) return send(body);
       const serialized = JSON.stringify(body);
       if (!/@|%40|(?:phone|email|mobile|whatsapp)(?:address|number|id|no)?":|\d(?:[ ().-]*\d){6}/i.test(serialized)) return send(body);
       load(principal).then(hidden => send(maskContacts(body, hidden, serialized))).catch(() => {

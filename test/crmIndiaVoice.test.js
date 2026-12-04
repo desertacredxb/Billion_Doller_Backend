@@ -142,12 +142,20 @@ test("CRM dial pad claims a new or distributable number and reserves the call in
     return query(protectedUsers);
   });
   t.mock.method(Lead, "findOne", filter =>
-    query(record && record.assignedTo === String(filter.assignedTo) ? record : null));
+    query(record && (filter.assignedTo === undefined || record.assignedTo === String(filter.assignedTo)) ? record : null));
   t.mock.method(Lead, "findOneAndUpdate", (filter, update, options) => {
     assert.equal(filter.phone, phone);
     const change = update.$set.dialRequest;
     if (!options.upsert) {
-      if (record?.assignedTo !== String(filter.assignedTo) || record.dialRequest?.key === change.key) return query(null);
+      const shared = filter.assignedTo === undefined;
+      if (shared) {
+        assert.deepEqual(Object.keys(update.$set), ["dialRequest"]);
+        assert.equal(filter.status.$ne, "closed");
+        assert.deepEqual(filter.lastOutcome.$nin, ["do_not_call", "number_not_in_use"]);
+      }
+      if (!record || (!shared && record.assignedTo !== String(filter.assignedTo)) || record.status === "closed" ||
+          ["do_not_call", "number_not_in_use"].includes(record.lastOutcome) || record.dialRequest?.key === change.key ||
+          record.dialRequest?.state === "pending") return query(null);
       record.dialRequest = change;
       return query(record);
     }
@@ -178,11 +186,9 @@ test("CRM dial pad claims a new or distributable number and reserves the call in
   await assert.rejects(enter(id, phone, "bad-request"), { status: 400 });
   await assert.rejects(enter(id, phone, key, "wrong-line"), { status: 409 });
   await assert.rejects(enter(id, "+971501234567"), { status: 409 });
-  for (const user of [{ crmAssignedAgent: other }, { crmFormerAgents: [id] }, { residenceCountry: "AE" }]) {
-    protectedUsers = [user];
-    await assert.rejects(enter(id, phone), { status: 409 });
-    assert.equal(record, null);
-  }
+  protectedUsers = [{ residenceCountry: "AE" }];
+  await assert.rejects(enter(id, phone), { status: 409 });
+  assert.equal(record, null);
   protectedUsers = [];
   const attempts = await Promise.allSettled([enter(id, "+1 202-555-0101"), enter(other, "0012025550101")]);
   assert.equal(attempts.filter(a => a.status === "fulfilled").length, 1);
@@ -199,7 +205,17 @@ test("CRM dial pad claims a new or distributable number and reserves the call in
   assert.deepEqual(await enter(id, phone), { phone });
   assert.equal(record.source, "Upload");
   assert.equal(record.assignedTo, id);
-  for (const unavailable of [{ assignedTo: other }, { status: "closed" }, { manualDistributionOnly: true }]) {
+  for (const existing of [{ assignedTo: other }, { manualDistributionOnly: true }]) {
+    record = { phone, ...existing };
+    protectedUsers = [{ crmAssignedAgent: other, crmFormerAgents: [id] }];
+    assert.deepEqual(await enter(id, phone), { phone });
+    assert.deepEqual(record, { phone, ...existing, dialRequest: record.dialRequest });
+    assert.equal(record.dialRequest.key, key);
+  }
+  record = null;
+  await enter(id, phone);
+  assert.equal(record.assignedTo, other);
+  for (const unavailable of [{ status: "closed" }, { status: "closed", lastOutcome: "do_not_call" }]) {
     record = { phone, ...unavailable };
     await assert.rejects(enter(id, phone), { status: 409 });
     assert.equal(record.dialRequest, undefined);
