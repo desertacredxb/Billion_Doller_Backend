@@ -4,7 +4,7 @@ const User = require("../models/User");
 const Lead = require("../models/CrmLead");
 const { registrationLead } = require("./crmRegistrationIntake.service");
 const Account = require("../models/account.model");
-const { asId, activeStaff, CrmError, pageNumber, searchFilter, transferableLead } = require("./crm.service");
+const { asId, activeStaff, CrmError, pageNumber, searchFilter, formatLead, transferableLead } = require("./crm.service");
 
 const idOf = value => value == null ? null : String(value);
 const binding = ids => ({ $or: [{ registrationUserId: { $in: ids } }, { clientId: { $in: ids } }] });
@@ -100,7 +100,16 @@ async function mine(principal, query) {
     User.find(filter).select("fullName email phone").sort({ fullName: 1, _id: 1 }).skip((page - 1) * limit).limit(limit).lean(),
     User.countDocuments(filter),
   ]);
-  return { rows: rows.map(u => ({ id: String(u._id), name: u.fullName, email: u.email, phone: u.phone })), total, page, limit };
+  const linked = rows.length ? await Lead.find({
+    assignedTo: filter.crmAssignedAgent, ...binding(rows.map(user => user._id)),
+  }).select("clientId registrationUserId contactName registrationName name leadId phone email source assignedTo assignedAt assignmentPending originalAgent status followUpAt lastOutcome lastNote registeredAt accountOpened").lean() : [];
+  const byUser = new Map();
+  for (const lead of linked) {
+    const key = associated(lead);
+    if (key) byUser.set(key, byUser.has(key) ? null : formatLead(lead));
+  }
+  return { rows: rows.map(u => ({ id: String(u._id), name: u.fullName, email: u.email, phone: u.phone,
+    lead: byUser.get(String(u._id)) || null })), total, page, limit };
 }
 
 module.exports = { options, assign, transfer, mine, listLeads };

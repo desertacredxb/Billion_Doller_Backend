@@ -88,3 +88,27 @@ test("the assignment directory returns an eligible filtered list and only handov
   assert.deepEqual(data.agents, [{ id: staffId, name: "Agent" }]);
   assert.deepEqual(data.rows, [{ id, leadId: "TEST-LEAD", name: "Test lead", phone: "+10000000000", assignedTo: null }]);
 });
+
+test("assigned user cards resolve only the recipient's unambiguous CRM lead and its saved outcome", async t => {
+  const users = [{ _id: id, fullName: "Example" }, { _id: other, fullName: "Unlinked" }];
+  const linked = { _id: staffId, registrationUserId: id, assignedTo: staffId, status: "closed", lastOutcome: "not_interested" };
+  let leads = [linked];
+  t.mock.method(User, "find", filter => {
+    assert.equal(String(filter.crmAssignedAgent), staffId);
+    const result = query(users); result.skip = () => result;
+    return result;
+  });
+  t.mock.method(User, "countDocuments", async () => 2);
+  t.mock.method(Lead, "find", filter => {
+    assert.equal(String(filter.assignedTo), staffId);
+    assert.deepEqual(filter.$or[0].registrationUserId.$in, [id, other]);
+    return query(leads);
+  });
+  const principal = { adminRole: "manager", id: staffId, permissions: ["crm"] };
+  let { rows } = await mine(principal, {});
+  assert.equal(rows[0].lead.id, staffId);
+  assert.equal(rows[0].lead.outcome, "not_interested");
+  assert.equal(rows[1].lead, null);
+  leads = [linked, { ...linked, _id: other }];
+  assert.equal((await mine(principal, {})).rows[0].lead, null);
+});
