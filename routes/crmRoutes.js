@@ -46,7 +46,7 @@ router.post("/assistant/transcribe", (req, res, next) => uploadQuestion(req, res
 }), run(async (req, res) => res.json(await assistant.transcribe(req.file))));
 
 router.get("/overview", run(async (req, res) => {
-  const report = await crm.overview(req.principal, req.query.day);
+  const report = await crm.overview(req.principal, req.query.day, req.query.scope);
   res.json({ ...report, indiaVoiceConfigured: indiaVoice.configured() });
 }));
 router.get("/client-financials", require("../controllers/clientFinancials").staffFinancials);
@@ -64,7 +64,7 @@ router.get("/leads", run(async (req, res) => {
   const read = req.query.view === "clients" ? crm.listClients : crm.listLeads;
   res.json(await read(req.principal, req.query));
 }));
-router.get("/leads/:id/history", run(async (req, res) => res.json(await crm.history(req.principal, req.params.id))));
+router.get("/leads/:id/history", run(async (req, res) => res.json(await crm.history(req.principal, req.params.id, req.query.scope))));
 
 router.patch("/leads/:id/name", run(async (req, res) => {
   const result = await crm.renameLead(req.principal, req.params.id, req.body?.name);

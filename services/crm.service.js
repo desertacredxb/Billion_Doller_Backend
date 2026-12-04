@@ -63,11 +63,13 @@ function dubaiDay(date, now = new Date()) {
   return { day, start, end: new Date(+start + DAY_MS) };
 }
 
-function staffScope(principal) {
-  return canViewTeam(principal) ? {} : { assignedTo: asId(principal.id) };
+function staffScope(principal, scope) {
+  return canViewTeam(principal, scope) ? {} : { assignedTo: asId(principal.id) };
 }
 
-function canViewTeam(principal) {
+function canViewTeam(principal, scope) {
+  if (scope === "team" && principal.adminRole === "manager" && principal.permissions?.includes("crm") &&
+      principal.permissions.includes("crm_data_bank")) return true;
   return principal.adminRole === "owner" || (principal.permissions?.includes("crm_view") && !principal.permissions.includes("crm"));
 }
 
@@ -489,19 +491,21 @@ async function dataBankCounts(assignedTo = null) {
   return { ...summary, available, autoAvailable: available - reserved };
 }
 
-async function overview(principal, day) {
+async function overview(principal, day, scope) {
   const date = dubaiDay(day);
   const owner = principal.adminRole === "owner";
   const team = canViewTeam(principal) || (principal.permissions?.includes("crm_team") && !principal.permissions.includes("crm"));
+  const teamBank = team || canViewTeam(principal, scope);
   const staff = team ? await activeStaff() : await Staff.find(staffFilter).where("_id").equals(principal.id)
     .select("_id fullName crmIndiaVoiceDeskphone crmIndiaVoiceAgentNumber crmIndiaVoiceSipUser crmIndiaVoiceExtension").lean();
   const ids = staff.map(agent => agent._id);
-  const [stats, bank, pending, followUps, shifts] = await Promise.all([
+  const [stats, bank, pending, followUps, shifts, bankAgents] = await Promise.all([
     progress(staff, date),
-    dataBankCounts(team ? null : asId(principal.id)),
-    team ? Lead.countDocuments({ assignmentPending: true, ...contactable }) : null,
+    dataBankCounts(teamBank ? null : asId(principal.id)),
+    teamBank ? Lead.countDocuments({ assignmentPending: true, ...contactable }) : null,
     team ? countFollowUps(ids, date, new Date()) : [],
     attendance.report(ids, date),
+    teamBank && !team ? Staff.find(staffFilter).select("_id fullName email").sort({ fullName: 1, _id: 1 }).lean() : null,
   ]);
   const due = new Map(followUps.map(row => [String(row._id), row]));
   return {
@@ -509,8 +513,9 @@ async function overview(principal, day) {
     target: TARGET,
     owner,
     bank: bank?.autoAvailable ?? null,
-    dataBank: team ? bank : null,
-    myDataBank: team ? null : bank,
+    dataBank: teamBank ? bank : null,
+    myDataBank: teamBank ? null : bank,
+    ...(bankAgents && { dataBankAgents: bankAgents.map(a => ({ id: String(a._id), name: a.fullName || a.email })) }),
     pending,
     agents: staff.map(agent => ({
       id: String(agent._id),
@@ -561,8 +566,8 @@ function searchFilter(value, fields = ["contactName", "name", "registrationName"
 }
 
 function leadFilter(principal, query) {
-  const scope = staffScope(principal);
-  if (canViewTeam(principal) && query.agent) scope.assignedTo = asId(query.agent);
+  const scope = staffScope(principal, query.scope);
+  if (canViewTeam(principal, query.scope) && query.agent) scope.assignedTo = asId(query.agent);
   return { $and: [scope, searchFilter(query.search)] };
 }
 
@@ -786,8 +791,8 @@ async function recordOutcome(principal, leadId, body, session) {
   return { saved: true, status: leadUpdate.update.$set.status };
 }
 
-async function history(principal, id) {
-  const lead = await Lead.findOne({ _id: asId(id), ...staffScope(principal) }).select("_id").lean();
+async function history(principal, id, scope) {
+  const lead = await Lead.findOne({ _id: asId(id), ...staffScope(principal, scope) }).select("_id").lean();
   if (!lead) throw new CrmError(404, "Lead not found.");
   return Call.find({ lead: lead._id }).select("kind occurredAt outcome note followUpAt attempted connected talkSeconds hashmiExportStatus").sort({ occurredAt: -1 }).limit(50).lean();
 }
