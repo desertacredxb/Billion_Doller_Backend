@@ -95,18 +95,22 @@ async function buildReport(clients, accounts, orders, withdrawals, read = withMt
 
 const { reportBroker, referralFilter } = require("./ibClientBalance");
 
-async function fundingFor(ib, includeEmail = true) {
-  const referrals = referralFilter(ib);
-  const clients = await User.find(referrals).select(includeEmail ? "fullName email" : "fullName").sort({ fullName: 1, _id: 1 }).lean();
-  const accounts = await Account.find({ ...liveClients, user: { $in: clients.map(c => c._id) } })
-    .select("user accountNo").sort({ accountNo: 1 }).lean();
+async function paymentRecords(accounts) {
   const accountNo = { $in: accounts.map(a => String(a.accountNo)) };
-  const [orders, payouts] = await Promise.all([
+  return Promise.all([
     Order.find({ accountNo, $or: [{ status: "SUCCESS" }, { status: "PARTIALLY_PAID", creditedAmount: { $gt: 0 } }] })
       .select("accountNo account creditedAmount -_id").lean(),
     Withdrawal.find({ accountNo, status: { $in: ["Completed", "SUCCESS"] } })
       .select("accountNo userId currency amount amountUSD -_id").lean(),
   ]);
+}
+
+async function fundingFor(ib, includeEmail = true) {
+  const referrals = referralFilter(ib);
+  const clients = await User.find(referrals).select(includeEmail ? "fullName email" : "fullName").sort({ fullName: 1, _id: 1 }).lean();
+  const accounts = await Account.find({ ...liveClients, user: { $in: clients.map(c => c._id) } })
+    .select("user accountNo").sort({ accountNo: 1 }).lean();
+  const [orders, payouts] = await paymentRecords(accounts);
   return buildReport(clients, accounts, orders, payouts);
 }
 
@@ -140,4 +144,4 @@ async function adminIbFunding(req, res, next) {
     res.json(await fundingFor(ib));
   } catch (error) { next(error); }
 }
-module.exports = { adminIbFunding, buildReport, scopedIbFunding, reportDirectory };
+module.exports = { adminIbFunding, buildReport, paymentRecords, scopedIbFunding, reportDirectory };

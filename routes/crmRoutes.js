@@ -47,6 +47,7 @@ router.get("/overview", run(async (req, res) => {
   const report = await crm.overview(req.principal, req.query.day);
   res.json({ ...report, indiaVoiceConfigured: indiaVoice.configured() });
 }));
+router.get("/client-financials", require("../controllers/clientFinancials").staffFinancials);
 const ibReports = require("../controllers/adminIbFunding");
 router.get("/my-ib/funding", run(ibReports.scopedIbFunding));
 router.get("/ib-reports", run(ibReports.reportDirectory));
