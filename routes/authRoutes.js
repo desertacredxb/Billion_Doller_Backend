@@ -58,7 +58,7 @@ router.post("/admin/verify-code", adminLimiter, adminAuth.verifyCode);
 router.use(auth, access.principal);
 router.get("/admin/session", access.admin, (req, res) => {
   res.set("Cache-Control", "no-store");
-  res.json({ email: req.principal.email, fullName: req.principal.fullName, role: req.principal.adminRole, permissions: req.principal.permissions });
+  res.json({ email: req.principal.email, fullName: req.principal.fullName, role: req.principal.adminRole, permissions: req.principal.permissions, contactRevision: req.principal.contactRevision || 0 });
 });
 router.get("/users", access.admin, getAllUsers);
 router.post("/registration/:id/owner-approve", access.owner, registration.ownerApproveRegistration);

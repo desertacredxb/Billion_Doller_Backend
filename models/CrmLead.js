@@ -10,6 +10,7 @@ const schema = new mongoose.Schema({
   originalAgent: { type: String, default: "", maxlength: 254 },
   manualDistributionOnly: Boolean,
   assignmentPending: { type: Boolean, default: false },
+  crmFormerAgents: { type: [mongoose.Schema.Types.ObjectId], default: undefined, index: true, select: false },
   assignedTo: { type: mongoose.Schema.Types.ObjectId, ref: "AdminAccount", default: null },
   assignedAt: { type: Date, default: null },
   clientId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },

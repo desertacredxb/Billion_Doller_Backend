@@ -286,6 +286,7 @@ test("standalone reminders require an open assigned lead and do not record a cal
 test("lead transfer requires owner or delegated assignment access, the current assignee and a mapped destination", async t => {
   const { transferLead } = require("../services/crm.service");
   const body = { previous: person, agent };
+  t.mock.method(Staff, "updateMany", async filter => assert.deepEqual(filter._id.$in, [person]));
   await assert.rejects(transferLead({ id: person }, leadId, body), { status: 403 });
   const q = { select: () => q, sort: () => q, lean: async () => [{ _id: agent }] };
   t.mock.method(Staff, "find", () => q);
@@ -298,5 +299,6 @@ test("lead transfer requires owner or delegated assignment access, the current a
   assert.equal(filter.status.$ne, "closed");
   assert.equal(String(update.$set.assignedTo), agent);
   assert.equal(update.$set.assignedAt, at);
+  assert.deepEqual(update.$addToSet.crmFormerAgents.$each, [person]);
   await assert.rejects(transferLead({ adminRole: "owner" }, leadId, { previous: null, agent: person }), { status: 400 });
 });
