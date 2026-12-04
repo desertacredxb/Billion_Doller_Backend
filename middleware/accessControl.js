@@ -21,6 +21,7 @@ function createAccessControl({ users = User, accounts = Account, tickets = Ticke
         if (!role) return deny(res, 401);
         const permissions = role === "owner" ? PERMISSIONS : (admin.permissions || []).filter(value => PERMISSIONS.includes(value));
         req.principal = { id: String(admin._id), email: admin.email, fullName: admin.fullName || (role === "owner" ? "BDFX Owner" : "BDFX Manager"), isAdmin: true, adminRole: role, permissions };
+        if (role === "manager") req.principal.contactRevision = admin.crmContactRevision || 0;
         const required = permissionForRequest(req);
         const crmRead = (required === "crm_view" && permissions.includes("crm")) ||
           (required === "crm_team" && (permissions.includes("crm") || permissions.includes("crm_view")));

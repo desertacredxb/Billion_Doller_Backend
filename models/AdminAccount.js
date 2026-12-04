@@ -18,6 +18,7 @@ const schema = new mongoose.Schema({
   disabledAt: Date,
   lastLoginAt: Date,
   passwordHash: { type: String, select: false },
+  crmContactRevision: { type: Number, default: 0 },
   authVersion: { type: Number, default: 0 },
   challengeId: { type: String, select: false },
   otpHash: { type: String, select: false },

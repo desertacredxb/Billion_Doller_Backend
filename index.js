@@ -57,6 +57,7 @@ const startServer = async () => {
   app.use(cors());
   app.get("/health", require("./controllers/healthController").createHealth({ connection: require("mongoose").connection }));
   app.use("/api", createAudit());
+  app.use("/api", require("./services/crmContactPrivacy").protectStaffContacts());
   if (!require("./services/veriff.service").isEnabled()) {
     app.use("/api/veriff", (_req, res) => res.status(410).json({ message: "Use BDFX Settings for identity verification." }));
   }

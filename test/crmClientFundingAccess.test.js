@@ -40,6 +40,7 @@ test("global IB reports require a separate read permission, including when a bro
 
 test("user assignment moves its linked lead and portfolio atomically and preserves the original referrer", async t => {
   const writes = [];
+  t.mock.method(Staff, "updateMany", async (filter, update, opts) => { assert.deepEqual(filter._id.$in, [other]); assert.equal(update.$inc.crmContactRevision, 1); assert.ok(opts.session.test); });
   t.mock.method(mongoose.connection,"transaction",async fn=>fn({ test:true }));
   t.mock.method(Staff,"find",()=>query([{_id:staffId}]));
   t.mock.method(User,"findById",()=>query({_id:id,crmAssignedAgent:other}));
@@ -48,6 +49,7 @@ test("user assignment moves its linked lead and portfolio atomically and preserv
   t.mock.method(User,"updateOne",async (filter,update,opts)=>{ assert.ok(opts.session.test); writes.push(update); });
   t.mock.method(Lead,"updateOne",async (filter,update,opts)=>{ assert.ok(opts.session.test); writes.push(update); });
   assert.deepEqual(await assign(id,{previous:other,agent:staffId}),{assignedTo:staffId});
+  assert.deepEqual(writes.map(w => w.$addToSet.crmFormerAgents.$each), [[other], [other]]);
   assert.deepEqual(writes.map(w=>Object.keys(w.$set).sort()),[["assignedAt","assignedTo","assignmentPending"],["crmAssignedAgent"]]);
   await assert.rejects(assign(id,{previous:null,agent:staffId}),{status:409});
   pending=true;await assert.rejects(assign(id,{previous:other,agent:staffId}),{status:409});

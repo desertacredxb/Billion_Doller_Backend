@@ -1,3 +1,4 @@
+const { formerAgents, rememberAgents, invalidateAgents } = require("./crmContactPrivacy");
 const { randomUUID } = require("node:crypto");
 const mongoose = require("mongoose");
 const User = require("../models/User");
@@ -68,12 +69,14 @@ async function assign(userId, body) {
         $set: { registrationUserId: id, registeredAt: registration.registeredAt, registrationName: registration.name || "", accountOpened: !!opened },
       }, { session, upsert: true, new: true }).select("assignedTo dialRequest").lean();
     }
+    const former = formerAgents([user.crmAssignedAgent, lead?.assignedTo], agent);
     if (lead && idOf(lead.assignedTo) !== String(agent)) {
       const now = new Date();
       if (lead.dialRequest?.state === "pending" && (!lead.dialRequest.startedAt || +lead.dialRequest.startedAt >= +now - 45000)) throw new CrmError(409, "A call is starting. Retry after the call.");
-      await Lead.updateOne({ _id: lead._id }, { $set: { assignedTo: agent, assignedAt: now, assignmentPending: false }, $unset: { dialRequest: "" } }, { session });
+      await Lead.updateOne({ _id: lead._id }, { $set: { assignedTo: agent, assignedAt: now, assignmentPending: false }, ...rememberAgents(former), $unset: { dialRequest: "" } }, { session });
     }
-    await User.updateOne({ _id: id }, { $set: { crmAssignedAgent: agent } }, { session, timestamps: false });
+    await User.updateOne({ _id: id }, { $set: { crmAssignedAgent: agent }, ...rememberAgents(former) }, { session, timestamps: false });
+    await invalidateAgents(former, session);
     return { assignedTo: String(agent) };
   }).catch(error => {
     if (error.code === 11000) throw new CrmError(409, "The CRM contact changed or belongs to another registration. Reload the assignment.");
@@ -87,7 +90,12 @@ async function transfer(principal, leadId, body) {
     const result = await transferLead(principal, leadId, body, new Date(), session);
     const lead = await Lead.findById(leadId).select("clientId registrationUserId").session(session).lean();
     const id = lead && associated(lead);
-    if (id) await User.updateOne({ _id: id }, { $set: { crmAssignedAgent: result.assignedTo } }, { session, timestamps: false });
+    if (id) {
+      const user = await User.findById(id).select("+crmAssignedAgent").session(session).lean();
+      const former = formerAgents([body.previous, user?.crmAssignedAgent], result.assignedTo);
+      await User.updateOne({ _id: id }, { $set: { crmAssignedAgent: result.assignedTo }, ...rememberAgents(former) }, { session, timestamps: false });
+      await invalidateAgents(former.filter(agent => agent !== String(body.previous)), session);
+    }
     return result;
   });
 }

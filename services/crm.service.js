@@ -1,3 +1,4 @@
+const { formerAgents, rememberAgents, invalidateAgents } = require("./crmContactPrivacy");
 const { createHash, randomUUID } = require("node:crypto");
 const mongoose = require("mongoose");
 const { canAssignCrm } = require("./adminPolicy");
@@ -709,13 +710,15 @@ async function transferLead(principal, leadId, body, now = new Date(), session =
   if (String(previous) === String(agent)) throw new CrmError(400, "Choose a different agent.");
   const eligible = await activeStaff(true);
   if (!eligible.some(staff => String(staff._id) === String(agent))) throw new CrmError(400, "Choose an active agent with a mapped dialer.");
+  const former = formerAgents([previous], agent);
   const available = { _id: id, ...transferableLead };
   const updated = await Lead.updateOne({ ...available, assignedTo: previous,
     $or: [{ "dialRequest.state": { $ne: "pending" } }, { "dialRequest.startedAt": { $lt: new Date(+now - 45000) } }] },
-    { $set: { assignedTo: agent, assignedAt: now, assignmentPending: false }, $unset: { dialRequest: "" } }, { session });
+    { $set: { assignedTo: agent, assignedAt: now, assignmentPending: false }, ...rememberAgents(former), $unset: { dialRequest: "" } }, { session });
   if (!updated.matchedCount && !await Lead.exists({ ...available, assignedTo: agent }).session(session)) {
     throw new CrmError(409, "The assignment changed or the lead is busy. Reopen it before transferring.");
   }
+  if (updated.matchedCount) await invalidateAgents(former, session);
   return { assignedTo: String(agent), assignmentPending: false };
 }
 
