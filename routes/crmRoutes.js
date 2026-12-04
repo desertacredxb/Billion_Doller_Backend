@@ -197,10 +197,11 @@ router.post("/leads/:id/outcome", run(async (req, res) => {
 router.post("/browser-dial", run(async (req, res) => {
   const { leadId, phone, requestId, sipUser } = req.body || {};
   if (typeof sipUser !== "string" || !sipUser || Boolean(leadId) === Boolean(phone)) {
-    throw new crm.CrmError(400, "Select an assigned lead and connect your headset.");
+    throw new crm.CrmError(400, "Enter a number or select a lead, then connect your headset.");
   }
-  const id = leadId || await crm.assignedLeadByPhone(req.principal, phone);
-  res.set("Cache-Control", "no-store").json(await dialer.dial(req.principal, id, requestId, sipUser));
+  const result = leadId ? await dialer.dial(req.principal, leadId, requestId, sipUser)
+    : await dialer.dialNumber(req.principal, phone, requestId, sipUser);
+  res.set("Cache-Control", "no-store").json(result);
 }));
 router.post("/leads/:id/dial", run(async (req, res) => {
   res.json(await dialer.dial(req.principal, req.params.id, req.body?.requestId));

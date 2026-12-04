@@ -127,3 +127,81 @@ test("a retired agent ID alone cannot initiate a call or reserve a lead", async 
   t.mock.method(Lead, "findOneAndUpdate", () => assert.fail("pending line reserved lead"));
   await assert.rejects(dial({ id }, lead, key), { status: 409, message: /9ance line pending/ });
 });
+
+test("CRM dial pad claims a new or distributable number and reserves the call in the same write", async t => {
+  const { dialNumber } = require("../services/crmDial.service");
+  const User = require("../models/User");
+  const phone = "+12025550101", sip = "fixture-line", other = "333333333333333333333333";
+  t.mock.method(Staff, "findOne", () => query({ ...staff, crmIndiaVoiceSipUser: sip }));
+  t.mock.method(indiaVoice, "configured", () => true);
+  t.mock.method(indiaVoice, "requestCall", () => assert.fail("browser dialing must not send a callback"));
+  t.mock.method(Lead.collection, "createIndex", async () => {});
+  let record = null, protectedUsers = [], newLeads = 0;
+  t.mock.method(User, "find", filter => {
+    assert.ok(filter.phone.$in.some(pattern => pattern.test(phone)));
+    return query(protectedUsers);
+  });
+  t.mock.method(Lead, "findOne", filter =>
+    query(record && record.assignedTo === String(filter.assignedTo) ? record : null));
+  t.mock.method(Lead, "findOneAndUpdate", (filter, update, options) => {
+    assert.equal(filter.phone, phone);
+    const change = update.$set.dialRequest;
+    if (!options.upsert) {
+      if (record?.assignedTo !== String(filter.assignedTo) || record.dialRequest?.key === change.key) return query(null);
+      record.dialRequest = change;
+      return query(record);
+    }
+    assert.equal(filter.assignedTo, null);
+    assert.equal(filter.status, "new");
+    assert.equal(filter.manualDistributionOnly.$ne, true);
+    assert.equal(filter.assignmentPending.$ne, true);
+    assert.equal(filter.accountOpened.$ne, true);
+    assert.deepEqual(filter.lastOutcome.$nin, ["do_not_call", "number_not_in_use"]);
+    assert.ok(filter.crmFormerAgents.$ne);
+    assert.equal(filter["dialRequest.key"].$ne, change.key);
+    assert.equal(change.state, "pending");
+    assert.equal(update.$set.assignedAt, change.startedAt);
+    if (record?.assignedTo || record?.manualDistributionOnly || record?.status === "closed") {
+      throw Object.assign(new Error("duplicate"), { code: 11000, keyPattern: { phone: 1 } });
+    }
+    if (!record) {
+      newLeads++;
+      assert.match(update.$setOnInsert.leadId, /^BDFX-/);
+      record = { ...update.$setOnInsert };
+    }
+    assert.equal(update.$set.source, undefined);
+    Object.assign(record, update.$set, { assignedTo: String(update.$set.assignedTo) });
+    return query(record);
+  });
+  const enter = (agent, number, request = key, user = sip) => dialNumber({ id: agent }, number, request, user);
+  await assert.rejects(enter(id, "not a phone number"), { status: 400 });
+  await assert.rejects(enter(id, phone, "bad-request"), { status: 400 });
+  await assert.rejects(enter(id, phone, key, "wrong-line"), { status: 409 });
+  await assert.rejects(enter(id, "+971501234567"), { status: 409 });
+  for (const user of [{ crmAssignedAgent: other }, { crmFormerAgents: [id] }, { residenceCountry: "AE" }]) {
+    protectedUsers = [user];
+    await assert.rejects(enter(id, phone), { status: 409 });
+    assert.equal(record, null);
+  }
+  protectedUsers = [];
+  const attempts = await Promise.allSettled([enter(id, "+1 202-555-0101"), enter(other, "0012025550101")]);
+  assert.equal(attempts.filter(a => a.status === "fulfilled").length, 1);
+  assert.equal(attempts.find(a => a.status === "rejected").reason.status, 409);
+  assert.equal(newLeads, 1);
+  assert.equal(record.source, "CRM dial pad");
+  assert.equal(record.assignedTo, id);
+  await assert.rejects(enter(id, phone), { status: 409 });
+  const second = "248adc6a-57d4-4c08-9b92-f17824860fc2";
+  record.dialRequest = { ...record.dialRequest, state: "completed" };
+  assert.deepEqual(await enter(id, phone, second), { phone });
+  assert.equal(newLeads, 1);
+  record = { phone, status: "new", source: "Upload", assignedTo: null };
+  assert.deepEqual(await enter(id, phone), { phone });
+  assert.equal(record.source, "Upload");
+  assert.equal(record.assignedTo, id);
+  for (const unavailable of [{ assignedTo: other }, { status: "closed" }, { manualDistributionOnly: true }]) {
+    record = { phone, ...unavailable };
+    await assert.rejects(enter(id, phone), { status: 409 });
+    assert.equal(record.dialRequest, undefined);
+  }
+});
