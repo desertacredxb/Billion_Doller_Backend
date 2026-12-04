@@ -27,6 +27,7 @@ function permissionForRequest(req) {
   if (req.method === "GET" && /^\/api\/crm\/ib-reports(?:\/|$)/.test(path)) return "ib_funding_view";
   if (req.method === "GET" && ["/api/crm/lead-assignments", "/api/crm/client-assignments"].includes(path)) return "crm_assign";
   if (req.method === "PATCH" && /^\/api\/crm\/(?:client-assignments\/[a-f\d]{24}|leads\/[a-f\d]{24}\/assignment)$/i.test(path)) return "crm_assign";
+  if (req.method === "GET" && path === "/api/crm/client-financials") return "session"; // The handler checks each requested assignment or directory grant.
   if (path === "/api/analytics/report") return "website_analytics";
   if ((req.method === "PATCH" && /^\/api\/auth\/users\/[a-f\d]{24}\/portal-access$/i.test(path)) ||
       (req.method === "GET" && path === "/api/auth/portal-review-client")) return "portal_approval";
