@@ -73,7 +73,7 @@ test("configured bootstrap managers get separate identities without passwords or
   await run();
   assert.equal(state.row.email, "manager@example.invalid");
   assert.equal(state.row.invitedBy, ownerId);
-  assert.deepEqual(state.row.permissions, PERMISSIONS.filter(permission => !["website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view", "crm_assign", "ib_approval"].includes(permission)));
+  assert.deepEqual(state.row.permissions, PERMISSIONS.filter(permission => !["website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view", "crm_assign", "ib_approval", "crm_lead_data"].includes(permission)));
   assert.equal(state.entries[0].details.permissions.includes("website_analytics"), false);
   assert.equal(state.row.passwordHash, undefined); assert.equal(state.entries.length, 1);
   state.row.enabled = false; await run();
@@ -148,4 +148,25 @@ test("IB reviewers can list and approve applications without partner administrat
     await reviewer.principal(managerRequest(path, { method }), response(), () => { allowed = true; });
     assert.equal(allowed, expected, path);
   }
+});
+
+test("team data access lets a designated CRM caller import leads and distribute batches", () => {
+  const router = require("../routes/crmRoutes");
+  const { canManageLeadData } = require("../services/adminPolicy");
+  const caller = { isAdmin: true, adminRole: "manager", permissions: ["crm", "crm_lead_data"] };
+  const owner = { isAdmin: true, adminRole: "owner" };
+  const ordinary = { ...caller, permissions: ["crm", "crm_assign"] };
+  const viewer = { ...caller, permissions: ["crm_view", "crm_lead_data"] };
+  assert.equal(canManageLeadData(owner), true);
+  const route = path => router.stack.find(layer => layer.route?.path === path).route.stack[0].handle;
+  for (const path of ["/import", "/import/emails", "/distributions/sources", "/distributions/options", "/distributions"]) {
+    for (const [principal, expected] of [[caller, true], [owner, true], [ordinary, false], [viewer, false]]) {
+      let allowed = false;
+      route(path)({ principal }, { sendStatus: code => assert.equal(code, 403) }, () => { allowed = true; });
+      assert.equal(allowed, expected, path);
+    }
+  }
+  const res = response();
+  route("/import/outcomes")({ principal: caller }, res, () => assert.fail("caller could change another agent's call history"));
+  assert.equal(res.code, 403);
 });
