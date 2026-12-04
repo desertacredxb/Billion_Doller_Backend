@@ -59,7 +59,7 @@ async function withMt5(work, { Request = MT5Request, env = process.env } = {}) {
   });
   try {
     await call("Auth", [env.MT5_MANAGER_LOGIN, env.MT5_MANAGER_PASSWORD, env.MT5_BUILD, "WebManager"]);
-    return await work(async (login, range) => {
+    return await work(async (login, range, onDeal) => {
       const params = { login, from: Math.floor(range.weekStart.getTime() / 1000), to: Math.ceil(range.end.getTime() / 1000) - 1 };
       const answer = await call("DealGetTotal", [params]);
       const count = decimal(answer?.total);
@@ -76,7 +76,8 @@ async function withMt5(work, { Request = MT5Request, env = process.env } = {}) {
           if (!/^[1-9]\d*$/.test(ticket) || seen.has(ticket) || String(row.Login) !== login ||
               time === null || time < params.from || time > params.to) throw Error("Inconsistent deal history");
           seen.add(ticket);
-          addDeal(weekly, row);
+          const metric = addDeal(weekly, row);
+          if (onDeal) onDeal(row, metric);
           if (time * 1000 >= range.dayStart.getTime() && addDeal(daily, row) === "deposits") dailyDepositCount++;
         }
       }
