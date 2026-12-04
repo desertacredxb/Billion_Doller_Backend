@@ -1,5 +1,6 @@
 const { createHash, randomUUID } = require("node:crypto");
 const mongoose = require("mongoose");
+const { canAssignCrm } = require("./adminPolicy");
 const Lead = require("../models/CrmLead");
 const Call = require("../models/CrmCall");
 const AssignmentLock = require("../models/CrmAssignmentLock");
@@ -20,6 +21,7 @@ const PURCHASED_SOURCE = /^(COMEXFOREX|purchased data)$/i;
 const staffFilter = { enabled: true, role: "manager", invitedBy: { $ne: null }, permissions: "crm" };
 const { indiaVoiceConfigured } = require("./crmIndiaVoiceConfig");
 const hashmiAgentPattern = /^[1-9]\d{0,11}$/;
+const transferableLead = { status: { $ne: "closed" }, lastOutcome: { $nin: ["do_not_call", "number_not_in_use"] } };
 const contactable = { lastOutcome: { $ne: "do_not_call" } };
 const unworkedFilter = { status: "new", accountOpened: { $ne: true } };
 const unassignedFilter = { assignedTo: null, assignmentPending: false, ...unworkedFilter, ...contactable };
@@ -700,14 +702,14 @@ async function setLeadEmail(principal, leadId, value) {
 }
 
 async function transferLead(principal, leadId, body, now = new Date(), session = null) {
-  if (principal.adminRole !== "owner") throw new CrmError(403, "Owner access required.");
+  if (!canAssignCrm(principal)) throw new CrmError(403, "CRM assignment permission required.");
   const id = asId(leadId);
   const agent = asId(body?.agent);
   const previous = body?.previous == null ? null : asId(body.previous);
   if (String(previous) === String(agent)) throw new CrmError(400, "Choose a different agent.");
   const eligible = await activeStaff(true);
   if (!eligible.some(staff => String(staff._id) === String(agent))) throw new CrmError(400, "Choose an active agent with a mapped dialer.");
-  const available = { _id: id, status: { $ne: "closed" }, lastOutcome: { $nin: ["do_not_call", "number_not_in_use"] } };
+  const available = { _id: id, ...transferableLead };
   const updated = await Lead.updateOne({ ...available, assignedTo: previous,
     $or: [{ "dialRequest.state": { $ne: "pending" } }, { "dialRequest.startedAt": { $lt: new Date(+now - 45000) } }] },
     { $set: { assignedTo: agent, assignedAt: now, assignmentPending: false }, $unset: { dialRequest: "" } }, { session });
@@ -787,5 +789,5 @@ async function history(principal, id) {
   return Call.find({ lead: lead._id }).select("kind occurredAt outcome note followUpAt attempted connected talkSeconds hashmiExportStatus").sort({ occurredAt: -1 }).limit(50).lean();
 }
 
-module.exports = { activeStaff, unassignedFilter, bankFilter, formatLead, TARGET, CrmError, staffFilter, hashmiAgentPattern, contactable, asId, assertRequestId, dubaiDay, staffScope, pageNumber, searchFilter, ensureCrmIndexes, importLeads, importOutcomes, syncRegisteredLeads,
+module.exports = { transferableLead, activeStaff, unassignedFilter, bankFilter, formatLead, TARGET, CrmError, staffFilter, hashmiAgentPattern, contactable, asId, assertRequestId, dubaiDay, staffScope, pageNumber, searchFilter, ensureCrmIndexes, importLeads, importOutcomes, syncRegisteredLeads,
   reconcileAttemptedLeads, distribute, overview, followUpReport, listLeads, listClients, renameLead, setLeadEmail, transferLead, setReminder, importLeadEmails, assignedLeadByPhone, recordOutcome, history, planAssignments };

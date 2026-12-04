@@ -283,7 +283,7 @@ test("standalone reminders require an open assigned lead and do not record a cal
   await assert.rejects(setReminder({ id: agent }, leadId, body, future), { status: 400 });
 });
 
-test("lead transfer is owner-only and checks both previous assignment and mapped destination", async t => {
+test("lead transfer requires owner or delegated assignment access, the current assignee and a mapped destination", async t => {
   const { transferLead } = require("../services/crm.service");
   const body = { previous: person, agent };
   await assert.rejects(transferLead({ id: person }, leadId, body), { status: 403 });
@@ -291,6 +291,8 @@ test("lead transfer is owner-only and checks both previous assignment and mapped
   t.mock.method(Staff, "find", () => q);
   const write = t.mock.method(Lead, "updateOne", async () => ({ matchedCount: 1 }));
   assert.deepEqual(await transferLead({ adminRole: "owner" }, leadId, body, at), { assignedTo: agent, assignmentPending: false });
+  assert.deepEqual(await transferLead({ adminRole: "manager", permissions: ["crm_assign"] }, leadId, body, at), { assignedTo: agent, assignmentPending: false });
+  await assert.rejects(transferLead({ adminRole: "manager", permissions: ["crm", "crm_view", "client_balances", "ib_funding_view"] }, leadId, body, at), { status: 403 });
   const [filter, update] = write.mock.calls[0].arguments;
   assert.equal(String(filter.assignedTo), person);
   assert.equal(filter.status.$ne, "closed");
