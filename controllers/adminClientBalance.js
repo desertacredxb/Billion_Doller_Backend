@@ -64,4 +64,4 @@ async function clientBalances(req, res, next) {
   } catch (error) { next(error); }
 }
 
-module.exports = { balanceDirectory, clientBalances, createBalanceQueue };
+module.exports = { balanceDirectory, clientBalances, createBalanceQueue, readBalance };

@@ -41,7 +41,7 @@ test("agent IB list ignores a foreign agent filter, supports legacy referrals an
   assert.equal(data.rows[0].tradingAccounts, undefined);
 });
 
-test("only the agent's own confirmed IB link exposes the portal KYC status and MT5 numbers", async t => {
+test("an explicit IB link exposes only live USD accounts and wallet identity gates KYC status", async t => {
   const agent = { ...agents[0], crmIbId: brokers[0]._id };
   t.mock.method(Staff, "find", () => query([agent, agents[1]]));
   t.mock.method(IB, "find", () => query(brokers));
@@ -52,7 +52,7 @@ test("only the agent's own confirmed IB link exposes the portal KYC status and M
     const result = query([{ _id: "client", referredByIB: agent.crmIbId, isVerified: true, isKycVerified: false,
       accounts: [{ accountNo: 12345, privateField: "omit" }, { accountNo: 12346 }] }]);
     result.populate = fields => {
-      assert.deepEqual(fields, { path: "accounts", select: "accountNo user" });
+      assert.deepEqual(fields, { path: "accounts", select: "accountNo user", match: { accountType: "LIVE", userType: "CLIENT", currency: "USD" }, options: { sort: { accountNo: 1 } } });
       populated++;
       return result;
     };
@@ -69,13 +69,13 @@ test("only the agent's own confirmed IB link exposes the portal KYC status and M
   for (confirmed of [null, { broker: brokers[1] }]) {
     const report = await listIbClients(principal, {});
     assert.equal(report.ownDashboard, false);
-    assert.equal(report.rows[0].tradingAccounts, undefined);
+    assert.deepEqual(report.rows[0].tradingAccounts, [12345, 12346]);
     assert.equal(report.rows[0].isKycVerified, undefined);
   }
   const team = await listIbClients({ id: b, adminRole: "manager", permissions: ["crm_view"] }, { agent: a });
   assert.equal(team.rows[0].tradingAccounts, undefined);
   assert.equal(identity.mock.callCount(), 3);
-  assert.equal(populated, 1);
+  assert.equal(populated, 3);
 });
 
 test("fresh, due and exact saved outcome lists retain the agent scope", async t => {

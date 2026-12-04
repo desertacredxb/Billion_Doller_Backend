@@ -21,7 +21,9 @@ const {
 // User side
 router.use(auth, access.principal);
 router.post("/register", registerIB);
+router.get("/connections/funding", require("../controllers/adminIbFunding").scopedIbFunding);
 router.get("/connections", getConnections);
+router.get("/connections/:clientId/balances/:login", require("../controllers/ibClientBalance").ibClientBalance);
 
 // Admin side
 router.get("/", access.admin, getAllIBRequests);

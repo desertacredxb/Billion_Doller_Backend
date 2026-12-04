@@ -14,7 +14,7 @@ function createController({ users = User, ibs = IB } = {}) {
         ...(ib.referralCode ? [{ referredByIB: null, referralCode: ib.referralCode }] : [])] };
       const [clients, total] = await Promise.all([
         users.find(filter).select("fullName createdAt isKycVerified").sort({ createdAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit)
-          .populate({ path: "accounts", select: "accountNo user" }).lean(),
+          .populate({ path: "accounts", select: "accountNo user", match: require("../services/businessFinance.service").liveClients }).lean(),
         users.countDocuments(filter),
       ]);
       // Do not serialize whole user/account documents into an IB report.

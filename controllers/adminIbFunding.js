@@ -24,7 +24,7 @@ function cashflow(deposit, withdrawal) {
 
 async function buildReport(clients, accounts, orders, withdrawals, read = withMt5, now = new Date()) {
   const rows = new Map(clients.map(client => [String(client._id), {
-    name: client.fullName, email: client.email, accounts: [], symbols: new Set(), volume: 0,
+    id: String(client._id), name: client.fullName, email: client.email, accounts: [], symbols: new Set(), volume: 0,
   }]));
   const byLogin = new Map();
   for (const account of accounts) {
@@ -85,12 +85,47 @@ async function buildReport(clients, accounts, orders, withdrawals, read = withMt
       return sum(line.credits);
     });
     const tradingReady = lines.every(line => line.tradesReady);
-    return { name: row.name, email: row.email, accounts: row.accounts,
+    return { id: row.id, name: row.name, email: row.email, accounts: row.accounts,
       ...cashflow(sum(deposits), sum(lines.flatMap(line => line.paid))), paymentRecordsOnly,
       lots: tradingReady ? row.volume / 10000 : null, symbols: tradingReady ? [...row.symbols].sort() : null };
   });
   return { clients: data, totals: cashflow(sum(data.map(r => r.deposit)), sum(data.map(r => r.withdrawal))),
     paymentRecordsOnly: data.some(r => r.paymentRecordsOnly) };
+}
+
+const { reportBroker, referralFilter } = require("./ibClientBalance");
+
+async function fundingFor(ib, includeEmail = true) {
+  const referrals = referralFilter(ib);
+  const clients = await User.find(referrals).select(includeEmail ? "fullName email" : "fullName").sort({ fullName: 1, _id: 1 }).lean();
+  const accounts = await Account.find({ ...liveClients, user: { $in: clients.map(c => c._id) } })
+    .select("user accountNo").sort({ accountNo: 1 }).lean();
+  const accountNo = { $in: accounts.map(a => String(a.accountNo)) };
+  const [orders, payouts] = await Promise.all([
+    Order.find({ accountNo, $or: [{ status: "SUCCESS" }, { status: "PARTIALLY_PAID", creditedAmount: { $gt: 0 } }] })
+      .select("accountNo account creditedAmount -_id").lean(),
+    Withdrawal.find({ accountNo, status: { $in: ["Completed", "SUCCESS"] } })
+      .select("accountNo userId currency amount amountUSD -_id").lean(),
+  ]);
+  return buildReport(clients, accounts, orders, payouts);
+}
+
+async function scopedIbFunding(req, res, next) {
+  res.set("Cache-Control", "private, no-store");
+  try {
+    const broker = await reportBroker(req.principal, req.params.ibId);
+    if (!broker) return res.sendStatus(403);
+    res.json(await fundingFor(broker, req.principal.isAdmin));
+  } catch (error) { next(error); }
+}
+
+async function reportDirectory(req, res, next) {
+  res.set("Cache-Control", "private, no-store");
+  if (req.principal.adminRole !== "owner" && !req.principal.permissions?.includes("ib_funding_view")) return res.sendStatus(403);
+  try {
+    const rows = await IB.find({ status: "approved" }).select("email referralCode").sort({ email: 1 }).lean();
+    res.json(rows.map(b => ({ id: String(b._id), email: b.email, code: b.referralCode })));
+  } catch (error) { next(error); }
 }
 
 async function adminIbFunding(req, res, next) {
@@ -102,18 +137,7 @@ async function adminIbFunding(req, res, next) {
   try {
     const ib = await IB.findById(req.params.id).select("referralCode").lean();
     if (!ib) return res.status(404).json({ message: "IB not found." });
-    const referrals = { $or: [{ referredByIB: ib._id }, ...(ib.referralCode ? [{ referredByIB: null, referralCode: ib.referralCode }] : [])] };
-    const clients = await User.find(referrals).select("fullName email").sort({ fullName: 1, _id: 1 }).lean();
-    const accounts = await Account.find({ ...liveClients, user: { $in: clients.map(c => c._id) } })
-      .select("user accountNo").sort({ accountNo: 1 }).lean();
-    const accountNo = { $in: accounts.map(a => String(a.accountNo)) };
-    const [orders, payouts] = await Promise.all([
-      Order.find({ accountNo, $or: [{ status: "SUCCESS" }, { status: "PARTIALLY_PAID", creditedAmount: { $gt: 0 } }] })
-        .select("accountNo account creditedAmount -_id").lean(),
-      Withdrawal.find({ accountNo, status: { $in: ["Completed", "SUCCESS"] } })
-        .select("accountNo userId currency amount amountUSD -_id").lean(),
-    ]);
-    res.json(await buildReport(clients, accounts, orders, payouts));
+    res.json(await fundingFor(ib));
   } catch (error) { next(error); }
 }
-module.exports = { adminIbFunding, buildReport };
+module.exports = { adminIbFunding, buildReport, scopedIbFunding, reportDirectory };
