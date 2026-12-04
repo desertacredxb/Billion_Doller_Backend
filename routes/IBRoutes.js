@@ -3,6 +3,7 @@ const express = require("express");
 const router = express.Router();
 const auth = require("../middleware/authMiddleware");
 const access = require("../middleware/accessControl");
+const { adminIbFunding } = require("../controllers/adminIbFunding");
 const { getConnections } = require("../controllers/ibConnectionsController");
 const {
   registerIB,
@@ -24,6 +25,7 @@ router.get("/connections", getConnections);
 
 // Admin side
 router.get("/", access.admin, getAllIBRequests);
+router.get("/:id/funding-report", access.admin, adminIbFunding);
 router.put("/:email/approve", access.admin, approveIBByEmail);
 router.put("/:email/reject", access.admin, rejectIBByEmail);
 router.get("/:email", access.emailOwner(), referralCode);
