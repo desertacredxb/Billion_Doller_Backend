@@ -120,7 +120,53 @@ test("staff stock, pending calls and remark lists use the signed-in caller's ass
     for (const [view, filter] of [["leads", null], ["pending_to_call", pendingFilter], ["outcome_no_answer", { lastOutcome: "no_answer" }],
       ["without_remark", { lastOutcome: { $in: [null, ""] } }], ["registrations", { registeredAt: { $type: "date" } }]]) {
       expectedFilter = filter;
-      await listLeads(principal, { view, agent: signedIn.id === first ? second : first });
+      await listLeads(principal, { view, scope: "team", agent: signedIn.id === first ? second : first });
     }
   }
+});
+
+test("team data bank grant opens all lead stocks, filtered records and history while keeping the personal calling identity", async t => {
+  const { overview, listLeads, history } = require("../services/crm.service");
+  const Staff = require("../models/AdminAccount");
+  const Lead = require("../models/CrmLead");
+  const Call = require("../models/CrmCall");
+  const attendance = require("../services/crmAttendance.service");
+  const me = "000000000000000000000001", other = "000000000000000000000002";
+  const manager = { id: me, adminRole: "manager", permissions: ["crm", "crm_data_bank", "crm_lead_data"] };
+  const staff = [{ _id: me, fullName: "Agent A", crmIndiaVoiceSipUser: "own-line" },
+    { _id: other, fullName: "Agent B", crmIndiaVoiceSipUser: "another-line" }];
+  function query(rows) {
+    return { where() { return this; }, equals(id) { rows = rows.filter(row => row._id === id); return this; },
+      sort() { return this; }, select() { return this; }, skip() { return this; }, limit() { return this; }, lean: async () => rows };
+  }
+  t.mock.method(Staff, "find", () => query(staff));
+  t.mock.method(Call, "aggregate", async () => []);
+  t.mock.method(attendance, "report", async () => new Map());
+  t.mock.method(Lead, "aggregate", async pipeline => {
+    if (!pipeline[0].$facet) return [];
+    return [{ stock: [{ available: 8, reserved: 2 }], remarks: [{ _id: "no_answer", count: 12 }], registrations: [] }];
+  });
+  t.mock.method(Lead, "countDocuments", async () => 0);
+  const bank = await overview(manager, "2026-12-01", "team");
+  assert.equal(bank.dataBank.total, 12);
+  assert.equal(bank.dataBank.autoAvailable, 6);
+  assert.equal(bank.myDataBank, null);
+  assert.deepEqual(bank.dataBankAgents, staff.map(a => ({ id: a._id, name: a.fullName })));
+  assert.deepEqual(bank.agents.map(a => [a.id, a.indiaVoiceSipUser]), [[me, "own-line"]]);
+  let filter;
+  t.mock.method(Lead, "find", f => { filter = f; return query([]); });
+  await listLeads(manager, { scope: "team", view: "unassigned" });
+  assert.deepEqual(filter.$and[0], {});
+  assert.equal(filter.$and.at(-1).assignedTo, null);
+  await listLeads(manager, { scope: "team", agent: other, view: "outcome_no_answer" });
+  assert.equal(String(filter.$and[0].assignedTo), other);
+  assert.deepEqual(filter.$and.at(-1), { lastOutcome: "no_answer" });
+  await listLeads(manager, { agent: other });
+  assert.equal(String(filter.$and[0].assignedTo), me);
+  t.mock.method(Lead, "findOne", f => { filter = f; return query({ _id: other }); });
+  t.mock.method(Call, "find", () => query([]));
+  await history(manager, other, "team");
+  assert.equal(filter.assignedTo, undefined);
+  await history({ ...manager, permissions: ["crm", "crm_lead_data"] }, other, "team");
+  assert.equal(String(filter.assignedTo), me);
 });
