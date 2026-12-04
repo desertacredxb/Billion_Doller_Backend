@@ -67,3 +67,19 @@ test("authorized response masking preserves owners and fails closed for staff", 
   assert.equal((await run("owner", () => { throw Error("unexpected lookup"); }))[1][0].email, email);
   assert.equal((await run("manager", async () => { throw Error("lookup failed"); }))[0], 503);
 });
+
+test("typed-number dialing can echo only the caller's input while lead lookups stay masked", async () => {
+  const destination = "+" + digits;
+  async function send(input, response) {
+    return new Promise(resolve => {
+      const res = { json: resolve };
+      protectStaffContacts(async () => hidden)({
+        principal: { id: old, adminRole: "manager" }, method: "POST", originalUrl: "/api/crm/browser-dial", body: input,
+      }, res, () => res.json(response));
+    });
+  }
+  assert.equal((await send({ phone: destination }, { phone: destination })).phone, destination);
+  assert.equal((await send({ leadId: userId }, { phone: destination })).phone, "••••••");
+  assert.equal((await send({ phone: "+12025550173" }, { phone: destination })).phone, "••••••");
+  assert.equal((await send({ phone: destination }, { phone: destination, email })).phone, "••••••");
+});
