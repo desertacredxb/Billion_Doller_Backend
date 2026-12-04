@@ -73,7 +73,7 @@ test("configured bootstrap managers get separate identities without passwords or
   await run();
   assert.equal(state.row.email, "manager@example.invalid");
   assert.equal(state.row.invitedBy, ownerId);
-  assert.deepEqual(state.row.permissions, PERMISSIONS.filter(permission => !["website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances"].includes(permission)));
+  assert.deepEqual(state.row.permissions, PERMISSIONS.filter(permission => !["website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view"].includes(permission)));
   assert.equal(state.entries[0].details.permissions.includes("website_analytics"), false);
   assert.equal(state.row.passwordHash, undefined); assert.equal(state.entries.length, 1);
   state.row.enabled = false; await run();

@@ -145,11 +145,11 @@ async function insertNew(model, operations) {
 async function syncRegisteredLeads(registrations) {
   if (!registrations.length) return 0;
   const now = new Date();
-  const inserted = await insertNew(Lead, registrations.map(({ userId, phone, name, registeredAt, accountOpened }) => ({
+  const inserted = await insertNew(Lead, registrations.map(({ userId, phone, name, registeredAt, accountOpened, manualAgent }) => ({
     updateOne: {
-      filter: { phone, registrationUserId: { $in: [null, userId] } },
+      filter: { phone, registrationUserId: { $in: [null, userId] }, clientId: { $in: [null, userId] } },
       update: {
-        $setOnInsert: { leadId: "BDFX-" + randomUUID(), phone, name: clean(name, 150), source: "Website registration", createdAt: now, updatedAt: now },
+        $setOnInsert: { leadId: "BDFX-" + randomUUID(), phone, name: clean(name, 150), source: "Website registration", createdAt: now, updatedAt: now, ...(manualAgent ? { assignedTo: manualAgent, assignedAt: now } : {}) },
         $set: { registrationUserId: userId, registrationName: clean(name, 150), registeredAt, accountOpened },
       },
       upsert: true,
@@ -635,11 +635,12 @@ async function listClients(principal, query) {
     { $match: leadFilter(principal, query) },
     { $lookup: {
       from: User.collection.name,
-      let: { phone: "$phone", explicit: "$clientId", assignedAt: "$assignedAt" },
+      let: { phone: "$phone", explicit: { $ifNull: ["$clientId", "$registrationUserId"] }, assignedAt: "$assignedAt" },
       pipeline: [
         { $match: { isVerified: true, $expr: { $or: [
           { $eq: ["$_id", "$$explicit"] },
           { $and: [
+            { $eq: [{ $ifNull: ["$$explicit", null] }, null] },
             { $eq: ["$phone", "$$phone"] },
             { $ne: ["$$assignedAt", null] },
             { $gte: ["$createdAt", "$$assignedAt"] },
@@ -698,7 +699,7 @@ async function setLeadEmail(principal, leadId, value) {
   return { email };
 }
 
-async function transferLead(principal, leadId, body, now = new Date()) {
+async function transferLead(principal, leadId, body, now = new Date(), session = null) {
   if (principal.adminRole !== "owner") throw new CrmError(403, "Owner access required.");
   const id = asId(leadId);
   const agent = asId(body?.agent);
@@ -709,8 +710,8 @@ async function transferLead(principal, leadId, body, now = new Date()) {
   const available = { _id: id, status: { $ne: "closed" }, lastOutcome: { $nin: ["do_not_call", "number_not_in_use"] } };
   const updated = await Lead.updateOne({ ...available, assignedTo: previous,
     $or: [{ "dialRequest.state": { $ne: "pending" } }, { "dialRequest.startedAt": { $lt: new Date(+now - 45000) } }] },
-    { $set: { assignedTo: agent, assignedAt: now, assignmentPending: false }, $unset: { dialRequest: "" } });
-  if (!updated.matchedCount && !await Lead.exists({ ...available, assignedTo: agent })) {
+    { $set: { assignedTo: agent, assignedAt: now, assignmentPending: false }, $unset: { dialRequest: "" } }, { session });
+  if (!updated.matchedCount && !await Lead.exists({ ...available, assignedTo: agent }).session(session)) {
     throw new CrmError(409, "The assignment changed or the lead is busy. Reopen it before transferring.");
   }
   return { assignedTo: String(agent), assignmentPending: false };

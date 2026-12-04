@@ -1,0 +1,90 @@
+const { randomUUID } = require("node:crypto");
+const mongoose = require("mongoose");
+const User = require("../models/User");
+const Lead = require("../models/CrmLead");
+const { registrationLead } = require("./crmRegistrationIntake.service");
+const Account = require("../models/account.model");
+const { asId, activeStaff, CrmError, pageNumber, searchFilter } = require("./crm.service");
+
+const idOf = value => value == null ? null : String(value);
+const binding = ids => ({ $or: [{ registrationUserId: { $in: ids } }, { clientId: { $in: ids } }] });
+function associated(lead) {
+  if (lead.clientId && lead.registrationUserId && String(lead.clientId) !== String(lead.registrationUserId)) return null;
+  return idOf(lead.registrationUserId || lead.clientId);
+}
+
+async function options(ids) {
+  if (typeof ids !== "string" || ids.split(",").length > 100) throw new CrmError(400, "Select up to 100 users.");
+  const keys = ids.split(",").filter(Boolean).map(asId);
+  const [users, leads, staff] = await Promise.all([
+    User.find({ _id: { $in: keys } }).select("_id +crmAssignedAgent").lean(),
+    Lead.find(binding(keys)).select("clientId registrationUserId assignedTo").lean(),
+    activeStaff(true),
+  ]);
+  const assignments = Object.fromEntries(users.map(u => [String(u._id), idOf(u.crmAssignedAgent)]));
+  for (const lead of leads) {
+    const key = associated(lead);
+    if (key && key in assignments && !assignments[key]) assignments[key] = idOf(lead.assignedTo);
+  }
+  return { assignments, agents: staff.map(a => ({ id: String(a._id), name: a.fullName || a.email })) };
+}
+
+async function assign(userId, body) {
+  const id = asId(userId), agent = asId(body?.agent);
+  if (!Object.hasOwn(body || {}, "previous")) throw new CrmError(400, "Refresh the assignment first.");
+  const previous = body.previous === null ? null : String(asId(body.previous));
+  if (!(await activeStaff(true)).some(a => String(a._id) === String(agent))) throw new CrmError(400, "Select an active CRM agent with a dialer.");
+  return mongoose.connection.transaction(async session => {
+    const user = await User.findById(id).select("fullName email phone isVerified residenceCountry country nationality phoneVerifiedAt emailVerifiedAt createdAt +crmAssignedAgent").session(session).lean();
+    if (!user) throw new CrmError(404, "User not found.");
+    const matches = await Lead.find(binding([id])).select("clientId registrationUserId assignedTo dialRequest").limit(2).session(session).lean();
+    if (matches.length > 1 || matches.some(lead => associated(lead) !== String(id))) throw new CrmError(409, "Conflicting CRM links require owner review.");
+    let lead = matches[0];
+    const current = idOf(user.crmAssignedAgent || lead?.assignedTo);
+    if (current !== previous && current !== String(agent)) throw new CrmError(409, "Assignment changed. Reload and choose again.");
+    // A verified registration can be assigned before the next automatic CRM intake.
+    const registration = !lead && user.isVerified && registrationLead(user);
+    if (registration) {
+      const opened = await Account.exists({ user: id, accountType: "LIVE", userType: { $ne: "ADMIN" } }).session(session);
+      lead = await Lead.findOneAndUpdate({ phone: registration.phone,
+        registrationUserId: { $in: [null, id] }, clientId: { $in: [null, id] } }, {
+        $setOnInsert: { leadId: "BDFX-" + randomUUID(), phone: registration.phone, name: registration.name || "", source: "Website registration", email: registration.email || "" },
+        $set: { registrationUserId: id, registeredAt: registration.registeredAt, registrationName: registration.name || "", accountOpened: !!opened },
+      }, { session, upsert: true, new: true }).select("assignedTo dialRequest").lean();
+    }
+    if (lead && idOf(lead.assignedTo) !== String(agent)) {
+      const now = new Date();
+      if (lead.dialRequest?.state === "pending" && (!lead.dialRequest.startedAt || +lead.dialRequest.startedAt >= +now - 45000)) throw new CrmError(409, "A call is starting. Retry after the call.");
+      await Lead.updateOne({ _id: lead._id }, { $set: { assignedTo: agent, assignedAt: now, assignmentPending: false }, $unset: { dialRequest: "" } }, { session });
+    }
+    await User.updateOne({ _id: id }, { $set: { crmAssignedAgent: agent } }, { session, timestamps: false });
+    return { assignedTo: String(agent) };
+  }).catch(error => {
+    if (error.code === 11000) throw new CrmError(409, "The CRM contact changed or belongs to another registration. Reload the assignment.");
+    throw error;
+  });
+}
+
+async function transfer(principal, leadId, body) {
+  const { transferLead } = require("./crm.service");
+  return mongoose.connection.transaction(async session => {
+    const result = await transferLead(principal, leadId, body, new Date(), session);
+    const lead = await Lead.findById(leadId).select("clientId registrationUserId").session(session).lean();
+    const id = lead && associated(lead);
+    if (id) await User.updateOne({ _id: id }, { $set: { crmAssignedAgent: result.assignedTo } }, { session, timestamps: false });
+    return result;
+  });
+}
+
+async function mine(principal, query) {
+  if (principal.adminRole !== "manager" || !principal.permissions?.includes("crm")) throw new CrmError(403, "Staff CRM access required.");
+  const page = pageNumber(query.page), limit = 25;
+  const filter = { crmAssignedAgent: asId(principal.id), ...searchFilter(query.search, ["fullName", "email", "phone"]) };
+  const [rows, total] = await Promise.all([
+    User.find(filter).select("fullName email phone").sort({ fullName: 1, _id: 1 }).skip((page - 1) * limit).limit(limit).lean(),
+    User.countDocuments(filter),
+  ]);
+  return { rows: rows.map(u => ({ id: String(u._id), name: u.fullName, email: u.email, phone: u.phone })), total, page, limit };
+}
+
+module.exports = { options, assign, transfer, mine };

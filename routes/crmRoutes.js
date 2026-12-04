@@ -3,6 +3,7 @@ const multer = require("multer");
 const auth = require("../middleware/authMiddleware");
 const access = require("../middleware/accessControl");
 const crm = require("../services/crm.service");
+const clientAssignments = require("../services/crmClientAssignment");
 const refills = require("../services/crmOutcomeRefill.service");
 const referrals = require("../services/crmIbClients.service");
 const dialer = require("../services/crmDial.service");
@@ -46,6 +47,12 @@ router.get("/overview", run(async (req, res) => {
   const report = await crm.overview(req.principal, req.query.day);
   res.json({ ...report, indiaVoiceConfigured: indiaVoice.configured() });
 }));
+const ibReports = require("../controllers/adminIbFunding");
+router.get("/my-ib/funding", run(ibReports.scopedIbFunding));
+router.get("/ib-reports", run(ibReports.reportDirectory));
+router.get("/ib-reports/:ibId/funding", run(ibReports.scopedIbFunding));
+router.get("/ib-reports/:ibId/clients/:clientId/balances/:login", require("../controllers/ibClientBalance").ibClientBalance);
+router.get("/ib-clients/:clientId/balances/:login", require("../controllers/ibClientBalance").ibClientBalance);
 router.get("/leads", run(async (req, res) => {
   if (req.query.view === "ib_clients") {
     res.set("Cache-Control", "no-store");
@@ -155,8 +162,16 @@ router.patch("/team/:id/9ance", access.owner, run(async (req, res) => {
   req.auditDetails = { agent: req.params.id };
   res.json({ saved: true });
 }));
+router.get("/client-assignments", access.owner, run(async (req, res) => res.json(await clientAssignments.options(req.query.ids))));
+router.get("/my-assigned-users", run(async (req, res) => res.json(await clientAssignments.mine(req.principal, req.query))));
+router.patch("/client-assignments/:id", access.owner, run(async (req, res) => {
+  const result = await clientAssignments.assign(req.params.id, req.body);
+  req.auditEvent = "crm:client-assigned";
+  req.auditDetails = { clientId: req.params.id, agent: result.assignedTo };
+  res.json(result);
+}));
 router.patch("/leads/:id/assignment", access.owner, run(async (req, res) => {
-  const result = await crm.transferLead(req.principal, req.params.id, req.body);
+  const result = await clientAssignments.transfer(req.principal, req.params.id, req.body);
   req.auditEvent = "crm:lead-transferred";
   req.auditDetails = { leadId: req.params.id, agent: result.assignedTo };
   res.json(result);
