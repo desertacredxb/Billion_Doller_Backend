@@ -24,7 +24,8 @@ function createAccessControl({ users = User, accounts = Account, tickets = Ticke
         const required = permissionForRequest(req);
         const crmRead = (required === "crm_view" && permissions.includes("crm")) ||
           (required === "crm_team" && (permissions.includes("crm") || permissions.includes("crm_view")));
-        if (role !== "owner" && required !== "session" && !permissions.includes(required) && !crmRead) return deny(res);
+        const financeRead = required === "client_balances" && permissions.includes("finance");
+        if (role !== "owner" && required !== "session" && !permissions.includes(required) && !crmRead && !financeRead) return deny(res);
       } else {
         const id = token.id || token.userId;
         if (typeof id !== "string" || !id) return deny(res, 401);

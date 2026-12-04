@@ -1,5 +1,5 @@
 const normalizeEmail = value => typeof value === "string" ? value.trim().toLowerCase() : "";
-const PERMISSIONS = ["clients", "partners", "finance", "support", "enquiries", "content", "reports", "crm", "website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval"];
+const PERMISSIONS = ["clients", "partners", "finance", "support", "enquiries", "content", "reports", "crm", "website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances"];
 function canApproveTrading(principal) {
   return principal?.isAdmin === true && (principal.adminRole === "owner" ||
     (principal.adminRole === "manager" && principal.permissions?.includes("trading_approval") === true));
@@ -18,6 +18,8 @@ function roleFor(admin) {
 function permissionForRequest(req) {
   const path = String(req.originalUrl || "").split("?")[0].replace(/\/+$/, "");
   if (path === "/api/auth/admin/session" || path === "/api/operations/overview") return "session";
+  if (["GET", "HEAD"].includes(req.method) && (path === "/api/mt5/balance-directory" ||
+      /^\/api\/mt5\/clients\/[a-f\d]{24}\/balances(?:\/[1-9]\d{3,11})?$/i.test(path))) return "client_balances";
   if (path === "/api/analytics/report") return "website_analytics";
   if ((req.method === "PATCH" && /^\/api\/auth\/users\/[a-f\d]{24}\/portal-access$/i.test(path)) ||
       (req.method === "GET" && path === "/api/auth/portal-review-client")) return "portal_approval";

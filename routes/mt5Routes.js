@@ -1,7 +1,7 @@
 // routes/moneyplant.routes.js
 const express = require("express");
 const router = express.Router();
-const { clientBalances } = require("../controllers/adminClientBalance");
+const { balanceDirectory, clientBalances } = require("../controllers/adminClientBalance");
 const auth = require("../middleware/authMiddleware");
 const access = require("../middleware/accessControl");
 const {
@@ -19,6 +19,7 @@ const { receiveIbCommissionWebhook } = require("../controllers/mt5WebhookControl
 // Provider callbacks do not use a browser session.
 router.post("/IbCommisionWebhook", receiveIbCommissionWebhook);
 router.use(auth, access.principal);
+router.get("/balance-directory", access.admin, balanceDirectory);
 router.get("/clients/:clientId/balances", access.admin, clientBalances);
 router.get("/clients/:clientId/balances/:login", access.admin, clientBalances);
 router.post("/register", access.emailOwner("body"), registerUserWithMT5);
