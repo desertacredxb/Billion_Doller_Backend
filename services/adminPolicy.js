@@ -1,5 +1,9 @@
 const normalizeEmail = value => typeof value === "string" ? value.trim().toLowerCase() : "";
-const PERMISSIONS = ["clients", "partners", "finance", "support", "enquiries", "content", "reports", "crm", "website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view", "crm_assign", "ib_approval"];
+const PERMISSIONS = ["clients", "partners", "finance", "support", "enquiries", "content", "reports", "crm", "website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view", "crm_assign", "ib_approval", "crm_lead_data"];
+function canManageLeadData(principal) {
+  return principal?.adminRole === "owner" || (principal?.adminRole === "manager" &&
+    principal.permissions?.includes("crm") && principal.permissions.includes("crm_lead_data"));
+}
 function canAssignCrm(principal) {
   return principal?.adminRole === "owner" ||
     (principal?.adminRole === "manager" && principal.permissions?.includes("crm_assign") === true);
@@ -42,4 +46,4 @@ function permissionForRequest(req) {
   if (module === "auth") return /bank/i.test(path) ? "finance" : "clients";
   return { mt5: "finance", moneyplant: "finance", payment: "finance", ib: "partners", brokers: "partners", deals: "reports", tickets: "support", "support-chat": "support", blogs: "content", enquiries: "enquiries", operations: "reports", analytics: "owner", ai: "clients", crm: "crm" }[module] || "owner";
 }
-module.exports = { normalizeEmail, PERMISSIONS, ownerEmails, roleFor, permissionForRequest, canApproveTrading, canApprovePortal, canAssignCrm };
+module.exports = { normalizeEmail, PERMISSIONS, ownerEmails, roleFor, permissionForRequest, canApproveTrading, canApprovePortal, canAssignCrm, canManageLeadData };

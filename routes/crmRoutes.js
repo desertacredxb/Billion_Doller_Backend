@@ -13,6 +13,8 @@ const { AUDIO_LIMIT, createCrmAssistant } = require("../services/crmAssistant.se
 const callPay = require("../services/crmCallPay.service");
 const ibWallet = require("../services/crmIbWallet.service");
 const batches = require("../services/crmDistribution.service");
+const { canManageLeadData } = require("../services/adminPolicy");
+const leadDataAccess = (req, res, next) => canManageLeadData(req.principal) ? next() : res.sendStatus(403);
 const router = express.Router();
 const assistant = createCrmAssistant();
 const uploadQuestion = multer({ storage: multer.memoryStorage(), limits: { fileSize: AUDIO_LIMIT, files: 1, fields: 0 } }).single("audio");
@@ -71,7 +73,7 @@ router.patch("/leads/:id/name", run(async (req, res) => {
   res.json(result);
 }));
 
-router.post("/import", access.owner, run(async (req, res) => {
+router.post("/import", leadDataAccess, run(async (req, res) => {
   const summary = await crm.importLeads(req.body?.rows, req.body?.reserve === true);
   req.auditEvent = "crm:import";
   req.auditDetails = { imported: summary.imported, duplicate: summary.duplicates, rejected: summary.rejected.length };
@@ -85,7 +87,7 @@ router.patch("/leads/:id/email", run(async (req, res) => {
   res.json(result);
 }));
 
-router.post("/import/emails", access.owner, run(async (req, res) => {
+router.post("/import/emails", leadDataAccess, run(async (req, res) => {
   const result = await crm.importLeadEmails(req.body?.rows);
   req.auditEvent = "crm:email-import";
   req.auditDetails = { emailsAdded: result.emailsAdded, rejected: result.rejected.length };
@@ -120,8 +122,12 @@ router.post("/team/:id/call-pay-rate", access.owner, run(async (req, res) => {
   req.auditDetails = { agent: req.params.id, effectiveFrom: req.body.effectiveFrom };
   res.json(result);
 }));
-router.get("/distributions/sources", access.owner, run(async (_req, res) => res.json(await batches.sources())));
-router.post("/distributions", access.owner, run(async (req, res) => {
+router.get("/distributions/sources", leadDataAccess, run(async (_req, res) => res.json(await batches.sources())));
+router.get("/distributions/options", leadDataAccess, run(async (_req, res) => {
+  const [sources, staff] = await Promise.all([batches.sources(), crm.activeStaff(true)]);
+  res.json({ sources, agents: staff.map(a => ({ id: String(a._id), name: a.fullName || a.email })) });
+}));
+router.post("/distributions", leadDataAccess, run(async (req, res) => {
   const result = await batches.assign(req.principal, req.body);
   req.auditEvent = "crm:lead-distribution";
   req.auditDetails = { assigned: result.assigned, requested: req.body.quantity };
@@ -129,7 +135,7 @@ router.post("/distributions", access.owner, run(async (req, res) => {
 }));
 router.post("/distribute", run(async (req, res) => {
   const result = await refills.distributeWithRefills();
-  res.json(req.principal.adminRole === "owner" ? result : { ready: true });
+  res.json(canManageLeadData(req.principal) ? result : { ready: true });
 }));
 router.patch("/team/:id/ib", access.owner, run(async (req, res) => {
   await referrals.linkIb(req.params.id, req.body?.code);
