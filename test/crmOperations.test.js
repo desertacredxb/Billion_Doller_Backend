@@ -241,26 +241,28 @@ test("calling period totals cross Dubai month boundaries and an agent sees their
     assert.deepEqual($match.$or[0].customerAnsweredAt, {
       $gte: new Date("2026-11-20T20:00:00Z"), $lt: new Date("2026-12-07T20:00:00Z"),
     });
-    assert.deepEqual($match.agent?.$in.map(String), team ? undefined : [me]);
+    assert.equal($match.agent, undefined);
     const groups = [
       { _id: { agent: me, day: "2026-11-21" }, unique: 7, repeats: 2, unresolved: 1 },
       { _id: { agent: me, day: "2026-12-01" }, unique: 4, repeats: 1, unresolved: 0 },
     ];
-    if (team) groups.push({ _id: { agent: colleague, day: "2026-12-07" }, unique: 2, repeats: 1, unresolved: 0 });
+    groups.push({ _id: { agent: colleague, day: "2026-12-07" }, unique: 2, repeats: 1, unresolved: 0 });
     return groups;
   });
   t.mock.method(Staff, "find", filter => {
-    if (!team) assert.equal(String(filter._id), me);
+    assert.ok(filter.$or);
     const roster = [{ _id: me, fullName: "Me" }];
-    if (team) roster.push({ _id: colleague, fullName: "Former caller" });
+    roster.push({ _id: colleague, fullName: "Former caller" });
     return { select() { return this; }, sort() { return this; }, lean: async () => roster };
   });
   assert.equal(permissionForRequest({ originalUrl: "/api/crm/calling-period", method: "GET" }), "crm_team");
   for (const permissions of [["crm", "crm_data_bank"], ["crm", "crm_team"]]) {
     team = permissions.includes("crm_team");
     const principal = { adminRole: "manager", id: me, permissions };
-    const { rows } = await callingPeriod(principal, "2026-11-21", "2026-12-07");
+    const { rows, teamTotals } = await callingPeriod(principal, "2026-11-21", "2026-12-07");
     assert.equal(rows.length, team ? 2 : 1);
+    assert.deepEqual(teamTotals, { connected: 18, unique: 13, monthlyTarget: 2115, pending: 2104,
+      shortToDate: 1339, scheduled: 1, accounts: 2 });
     assert.deepEqual(rows[0], { id: me, name: "Me", unique: 11, connected: 15, monthlyTarget: 2115, pending: 2104, shortToDate: 1339 });
     if (team) { assert.equal(rows[1].connected, 3); assert.equal(rows[1].pending, null); }
     await assert.rejects(callingPeriod(principal, "2026-12-07", "2026-12-01"), { status: 400 });
