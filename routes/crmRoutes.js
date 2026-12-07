@@ -11,6 +11,7 @@ const indiaVoice = require("../services/crmIndiaVoice.service");
 const { AUDIO_LIMIT, createCrmAssistant } = require("../services/crmAssistant.service");
 
 const callPay = require("../services/crmCallPay.service");
+const { callingPeriod } = require("../services/crmCallingPeriod.service");
 const ibWallet = require("../services/crmIbWallet.service");
 const batches = require("../services/crmDistribution.service");
 const { canManageLeadData } = require("../services/adminPolicy");
@@ -48,6 +49,9 @@ router.post("/assistant/transcribe", (req, res, next) => uploadQuestion(req, res
 router.get("/overview", run(async (req, res) => {
   const report = await crm.overview(req.principal, req.query.day, req.query.scope);
   res.set("Cache-Control", "no-store").json({ ...report, indiaVoiceConfigured: indiaVoice.configured() });
+}));
+router.get("/calling-period", run(async (req, res) => {
+  res.set("Cache-Control", "no-store").json(await callingPeriod(req.principal, req.query.from, req.query.through));
 }));
 router.get("/client-financials", require("../controllers/clientFinancials").staffFinancials);
 const ibReports = require("../controllers/adminIbFunding");

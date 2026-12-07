@@ -504,18 +504,29 @@ async function overview(principal, day, scope) {
   const owner = principal.adminRole === "owner";
   const team = canViewTeam(principal) || (principal.permissions?.includes("crm_team") && !principal.permissions.includes("crm"));
   const teamBank = team || canViewTeam(principal, scope);
-  const staff = team ? await activeStaff() : await Staff.find(staffFilter).where("_id").equals(principal.id)
+  const callerWithTeamReport = principal.adminRole === "manager" && principal.permissions?.includes("crm") && principal.permissions.includes("crm_team");
+  const teamMetrics = team || callerWithTeamReport;
+  const staff = teamMetrics ? await activeStaff() : await Staff.find(staffFilter).where("_id").equals(principal.id)
     .select("_id fullName crmIndiaVoiceDeskphone crmIndiaVoiceAgentNumber crmIndiaVoiceSipUser crmIndiaVoiceExtension").lean();
   const ids = staff.map(agent => agent._id);
   const [stats, bank, pending, followUps, shifts, bankAgents] = await Promise.all([
     progress(staff, date),
     dataBankCounts(teamBank ? null : asId(principal.id)),
     teamBank ? Lead.countDocuments({ assignmentPending: true, ...contactable }) : null,
-    team ? countFollowUps(ids, date, new Date()) : [],
+    teamMetrics ? countFollowUps(ids, date, new Date()) : [],
     attendance.report(ids, date),
-    teamBank && !team ? Staff.find(staffFilter).select("_id fullName email").sort({ fullName: 1, _id: 1 }).lean() : null,
+    teamBank && !teamMetrics ? Staff.find(staffFilter).select("_id fullName email").sort({ fullName: 1, _id: 1 }).lean() : null,
   ]);
   const due = new Map(followUps.map(row => [String(row._id), row]));
+  const reportRow = agent => ({
+    id: String(agent._id),
+    name: agent.fullName || agent.email,
+    attendance: shifts.get(String(agent._id)) || null,
+    overdue: due.get(String(agent._id))?.overdue || 0,
+    ...stats.get(String(agent._id)),
+  });
+  const workspaceStaff = callerWithTeamReport ? staff.filter(agent => String(agent._id) === String(principal.id)) : staff;
+  const bankRoster = teamBank && callerWithTeamReport ? staff : bankAgents;
   return {
     day: date.day,
     target: TARGET,
@@ -523,16 +534,13 @@ async function overview(principal, day, scope) {
     bank: bank?.autoAvailable ?? null,
     dataBank: teamBank ? bank : null,
     myDataBank: teamBank ? null : bank,
-    ...(bankAgents && { dataBankAgents: bankAgents.map(a => ({ id: String(a._id), name: a.fullName || a.email })) }),
+    ...(bankRoster && { dataBankAgents: bankRoster.map(a => ({ id: String(a._id), name: a.fullName || a.email })) }),
     pending,
-    agents: staff.map(agent => ({
-      id: String(agent._id),
-      name: agent.fullName || agent.email,
+    ...(callerWithTeamReport && { teamReportAgents: staff.map(reportRow) }),
+    agents: workspaceStaff.map(agent => ({
+      ...reportRow(agent),
       ...(agent.crmIndiaVoiceSipUser && (owner || !team) ? { indiaVoiceSipUser: agent.crmIndiaVoiceSipUser } : {}),
       ...(owner ? { indiaVoiceDeskphone: agent.crmIndiaVoiceDeskphone || "", indiaVoiceExtension: agent.crmIndiaVoiceExtension || "", indiaVoiceAgentNumber: agent.crmIndiaVoiceAgentNumber || "" } : {}),
-      attendance: shifts.get(String(agent._id)) || null,
-      overdue: due.get(String(agent._id))?.overdue || 0,
-      ...stats.get(String(agent._id)),
     })),
   };
 }

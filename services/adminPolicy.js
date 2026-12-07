@@ -39,7 +39,7 @@ function permissionForRequest(req) {
       (req.method === "GET" && path === "/api/auth/portal-review-client")) return "portal_approval";
   if ((req.method === "POST" && /^\/api\/auth\/users\/[a-f\d]{24}\/trading-verification$/i.test(path)) ||
       (req.method === "GET" && path === "/api/auth/trading-review-client")) return "trading_approval";
-  if (["GET", "HEAD"].includes(req.method) && path === "/api/crm/overview") return "crm_team";
+  if (["GET", "HEAD"].includes(req.method) && ["/api/crm/overview", "/api/crm/calling-period"].includes(path)) return "crm_team";
   if (["GET", "HEAD"].includes(req.method) && /^\/api\/crm\/(?:overview|leads(?:\/[a-f\d]{24}\/history)?)$/i.test(path)) return "crm_view";
   if (path.startsWith("/api/staff") || path === "/api/operations/audit") return "owner";
   const module = path.split("/")[2];

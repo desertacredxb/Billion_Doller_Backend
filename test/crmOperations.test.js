@@ -156,6 +156,7 @@ test("team data bank grant opens all lead stocks, filtered records and history w
   });
   t.mock.method(Lead, "countDocuments", async () => 0);
   const bank = await overview(manager, "2026-12-01", "team");
+  assert.equal(bank.teamReportAgents, undefined);
   assert.equal(bank.dataBank.total, 12);
   assert.equal(bank.dataBank.autoAvailable, 6);
   assert.equal(bank.myDataBank, null);
@@ -177,4 +178,91 @@ test("team data bank grant opens all lead stocks, filtered records and history w
   assert.equal(filter.assignedTo, undefined);
   await history({ ...manager, permissions: ["crm", "crm_lead_data"] }, other, "team");
   assert.equal(String(filter.assignedTo), me);
+});
+
+test("a calling team leader receives member metrics and keeps only their own headset and workspace", async t => {
+  const { overview } = require("../services/crm.service");
+  const Staff = require("../models/AdminAccount");
+  const Lead = require("../models/CrmLead");
+  const Call = require("../models/CrmCall");
+  const attendance = require("../services/crmAttendance.service");
+  const member = "000000000000000000000001", leader = "000000000000000000000002";
+  const staff = [{ _id: member, fullName: "Member", crmIndiaVoiceSipUser: "member-line" },
+    { _id: leader, fullName: "Leader", crmIndiaVoiceSipUser: "leader-line" }];
+  t.mock.method(Staff, "find", () => ({
+    select() { return this; }, sort() { return this; }, lean: async () => staff,
+  }));
+  t.mock.method(attendance, "report", async () => new Map());
+  t.mock.method(Lead, "aggregate", async pipeline => {
+    if (!pipeline.at(-1).$facet) return [];
+    return [{ stock: [], remarks: [], registrations: [], pendingCalls: [], awaitingRemark: [] }];
+  });
+  t.mock.method(Lead, "countDocuments", async () => 0);
+  t.mock.method(Call, "aggregate", async pipeline => {
+    assert.deepEqual(pipeline[0].$match.agent.$in, [member, leader]);
+    return pipeline[0].$match.connected ? [{ _id: { agent: member }, unique: 3, repeats: 2, unresolved: 0 }] : [];
+  });
+  const principal = { id: leader, adminRole: "manager", permissions: ["crm", "crm_team", "crm_data_bank", "crm_view"] };
+  for (const scope of [undefined, "team"]) {
+    const report = await overview(principal, "2026-12-07", scope);
+    assert.deepEqual(report.teamReportAgents.map(a => [a.id, a.name, a.connected, a.uniqueConnected]), [
+      [member, "Member", 5, 3], [leader, "Leader", 0, 0],
+    ]);
+    for (const a of report.teamReportAgents) assert.ok(Object.keys(a).every(key => !key.startsWith("indiaVoice")));
+    assert.deepEqual(report.agents.map(a => [a.id, a.indiaVoiceSipUser, a.connected]), [[leader, "leader-line", 0]]);
+    assert.ok(scope ? report.dataBank : report.myDataBank);
+    assert.equal(scope ? report.myDataBank : report.dataBank, null);
+  }
+});
+
+test("calling period totals cross Dubai month boundaries and an agent sees their own counts", async t => {
+  const { callingPeriod } = require("../services/crmCallingPeriod.service");
+  const { permissionForRequest } = require("../services/adminPolicy");
+  const Call = require("../models/CrmCall");
+  const Staff = require("../models/AdminAccount");
+  const me = "000000000000000000000001", colleague = "000000000000000000000002";
+  const date = new Date("2026-12-07T13:00:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now: date.getTime() });
+  let team;
+  const oldToken = process.env.BDFX_N8N_BUSINESS_REPORT_TOKEN;
+  process.env.BDFX_N8N_BUSINESS_REPORT_TOKEN = "fixture";
+  t.after(() => {
+    if (oldToken === undefined) delete process.env.BDFX_N8N_BUSINESS_REPORT_TOKEN;
+    else process.env.BDFX_N8N_BUSINESS_REPORT_TOKEN = oldToken;
+  });
+  t.mock.method(global, "fetch", async url => {
+    assert.equal(url.searchParams.get("until"), "2026-12-20");
+    return { ok: true, json: async () => ({
+      from: "2026-11-21", through: "2026-12-07", until: "2026-12-20",
+      employees: [{ crmId: me, emails: [], scheduledDays: 23.5, scheduledToDate: 15 }],
+    }) };
+  });
+  t.mock.method(Call, "aggregate", async ([{ $match }]) => {
+    assert.deepEqual($match.$or[0].customerAnsweredAt, {
+      $gte: new Date("2026-11-20T20:00:00Z"), $lt: new Date("2026-12-07T20:00:00Z"),
+    });
+    assert.deepEqual($match.agent?.$in.map(String), team ? undefined : [me]);
+    const groups = [
+      { _id: { agent: me, day: "2026-11-21" }, unique: 7, repeats: 2, unresolved: 1 },
+      { _id: { agent: me, day: "2026-12-01" }, unique: 4, repeats: 1, unresolved: 0 },
+    ];
+    if (team) groups.push({ _id: { agent: colleague, day: "2026-12-07" }, unique: 2, repeats: 1, unresolved: 0 });
+    return groups;
+  });
+  t.mock.method(Staff, "find", filter => {
+    if (!team) assert.equal(String(filter._id), me);
+    const roster = [{ _id: me, fullName: "Me" }];
+    if (team) roster.push({ _id: colleague, fullName: "Former caller" });
+    return { select() { return this; }, sort() { return this; }, lean: async () => roster };
+  });
+  assert.equal(permissionForRequest({ originalUrl: "/api/crm/calling-period", method: "GET" }), "crm_team");
+  for (const permissions of [["crm", "crm_data_bank"], ["crm", "crm_team"]]) {
+    team = permissions.includes("crm_team");
+    const principal = { adminRole: "manager", id: me, permissions };
+    const { rows } = await callingPeriod(principal, "2026-11-21", "2026-12-07");
+    assert.equal(rows.length, team ? 2 : 1);
+    assert.deepEqual(rows[0], { id: me, name: "Me", unique: 11, connected: 15, monthlyTarget: 2115, pending: 2104, shortToDate: 1339 });
+    if (team) { assert.equal(rows[1].connected, 3); assert.equal(rows[1].pending, null); }
+    await assert.rejects(callingPeriod(principal, "2026-12-07", "2026-12-01"), { status: 400 });
+  }
 });
