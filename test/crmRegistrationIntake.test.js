@@ -249,7 +249,7 @@ test("distinct call dispositions preserve notes and schedule requested callbacks
     return update.$setOnInsert;
   } }));
   const write = t.mock.method(Lead, "updateOne", async () => ({ matchedCount: 1 }));
-  for (const outcome of ["ringing_but_no_response", "switched_off", "not_reachable", "call_back", "follow_up", "number_forwarded_to_voicemail", "account_registered"]) {
+  for (const outcome of ["ringing_but_no_response", "switched_off", "not_reachable", "call_back", "follow_up", "number_forwarded_to_voicemail", "account_registered", "no_incoming_calls", "language_barrier", "invalid_number"]) {
     const scheduled = ["call_back", "follow_up"].includes(outcome);
     const body = { outcome, note: "Test feedback", requestId: require("node:crypto").randomUUID() };
     if (scheduled) {
@@ -258,7 +258,7 @@ test("distinct call dispositions preserve notes and schedule requested callbacks
       body.followUpAt = new Date(Date.now() + 86400000).toISOString();
     }
     const result = await recordOutcome({ id: agent }, leadId, body);
-    assert.equal(result.status, scheduled ? "follow_up" : "worked");
+    assert.equal(result.status, scheduled ? "follow_up" : outcome === "invalid_number" ? "closed" : "worked");
     const saved = write.mock.calls.at(-1).arguments[1].$set;
     assert.equal(Object.hasOwn(saved, "registeredAt"), false);
     assert.equal(Object.hasOwn(saved, "accountOpened"), false);
@@ -301,4 +301,22 @@ test("lead transfer requires owner or delegated assignment access, the current a
   assert.equal(update.$set.assignedAt, at);
   assert.deepEqual(update.$addToSet.crmFormerAgents.$each, [person]);
   await assert.rejects(transferLead({ adminRole: "owner" }, leadId, { previous: null, agent: person }), { status: 400 });
+});
+
+test("headset progress moves only the current caller's reserved fresh lead out of pending", async t => {
+  const { markBrowserAttempt } = require("../services/crmDial.service");
+  const write = t.mock.method(Lead, "updateOne", async () => ({ modifiedCount: 1 }));
+  const key = require("node:crypto").randomUUID();
+  await markBrowserAttempt({ id: agent }, "+12025550101", key);
+  const [filter, update] = write.mock.calls[0].arguments;
+  assert.equal(String(filter.assignedTo), agent);
+  assert.equal(String(filter["dialRequest.agent"]), agent);
+  assert.equal(filter["dialRequest.key"], key);
+  assert.equal(filter.phone, "+12025550101");
+  assert.equal(filter.status, "new");
+  assert.deepEqual(filter.lastOutcome, { $in: [null, ""] });
+  assert.deepEqual(update, { $set: { status: "worked" } });
+  await assert.rejects(markBrowserAttempt({ id: agent }, "+12025550101", ""), { status: 400 });
+  await assert.rejects(markBrowserAttempt({ id: agent }, {}, key), { status: 400 });
+  assert.equal(write.mock.callCount(), 1);
 });

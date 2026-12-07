@@ -99,7 +99,9 @@ test("staff stock, pending calls and remark lists use the signed-in caller's ass
     assert.equal(facet.stock, undefined);
     pendingFilter = facet.pendingCalls[0].$match;
     assert.deepEqual(pendingFilter, { status: "new", accountOpened: { $ne: true }, assignedTo: { $ne: null }, lastOutcome: { $in: [null, ""] }, followUpAt: null });
-    return [{ remarks: [{ _id: "", count: signedIn.count }], pendingCalls: [{ count: 1 }], registrations: [] }];
+    assert.deepEqual(facet.awaitingRemark[0].$match, { status: "worked", lastOutcome: { $in: [null, ""] } });
+    return [{ remarks: [{ _id: "", count: signedIn.count }, { _id: "language_barrier", count: 1 }],
+      pendingCalls: [{ count: 1 }], awaitingRemark: [], registrations: [] }];
   });
   function checkList(filter) {
     assert.equal(String(filter.$and[0].assignedTo), signedIn.id);
@@ -113,11 +115,17 @@ test("staff stock, pending calls and remark lists use the signed-in caller's ass
     assert.equal(report.dataBank, null);
     assert.equal(report.bank, null);
     assert.equal(report.pending, null);
-    assert.equal(report.myDataBank.total, signedIn.count);
+    assert.equal(report.myDataBank.total, signedIn.count + 1);
+    assert.equal(report.myDataBank.withRemark, 1);
+    assert.equal(report.myDataBank.awaitingRemark, 0);
+    assert.equal(report.myDataBank.remarks.language_barrier, 1);
     assert.equal(report.myDataBank.pendingToCall, 1);
     assert.equal(report.myDataBank.withoutRemark, signedIn.count);
     assert.equal(Object.hasOwn(report.myDataBank, "available"), false);
     for (const [view, filter] of [["leads", null], ["pending_to_call", pendingFilter], ["outcome_no_answer", { lastOutcome: "no_answer" }],
+      ["awaiting_outcome", { status: "worked", lastOutcome: { $in: [null, ""] } }],
+      ["with_remark", { lastOutcome: { $type: "string", $ne: "" } }],
+      ...["language_barrier", "no_incoming_calls", "invalid_number"].map(outcome => ["outcome_" + outcome, { lastOutcome: outcome }]),
       ["without_remark", { lastOutcome: { $in: [null, ""] } }], ["registrations", { registeredAt: { $type: "date" } }]]) {
       expectedFilter = filter;
       await listLeads(principal, { view, scope: "team", agent: signedIn.id === first ? second : first });

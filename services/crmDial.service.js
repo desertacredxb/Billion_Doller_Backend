@@ -74,7 +74,7 @@ async function startDial(principal, target, key, browserUser) {
     throw new CrmError(409, "Use the headset in the CRM to call from this account.");
   }
   const now = new Date();
-  const request = { key, state: "pending", startedAt: now, provider };
+  const request = { key, state: "pending", startedAt: now, provider, ...(browserCall && { agent: assignedTo }) };
   const available = { "dialRequest.key": { $ne: key }, $or: [
     { "dialRequest.state": { $ne: "pending" } },
     { "dialRequest.startedAt": { $lt: new Date(+now - 45_000) } },
@@ -114,4 +114,16 @@ async function startDial(principal, target, key, browserUser) {
   return { state, mode: "live", provider };
 }
 
-module.exports = { dial, dialNumber };
+// A headset attempt moves only the caller's fresh lead. Verified pickups come from provider reports.
+async function markBrowserAttempt(principal, phone, requestId) {
+  assertRequestId(requestId);
+  if (typeof phone !== "string" || !/^\+[1-9]\d{6,14}$/.test(phone)) throw new CrmError(400, "Invalid dialed number.");
+  const agent = asId(principal.id);
+  await Lead.updateOne({
+    phone, assignedTo: agent, "dialRequest.agent": agent, "dialRequest.key": requestId,
+    "dialRequest.provider": "9ance", status: "new", lastOutcome: { $in: [null, ""] },
+    accountOpened: { $ne: true }, followUpAt: null, $expr: { $lte: ["$assignedAt", "$dialRequest.startedAt"] },
+  }, { $set: { status: "worked" } });
+}
+
+module.exports = { dial, dialNumber, markBrowserAttempt };

@@ -16,8 +16,8 @@ const attendance = require("./crmAttendance.service");
 const DAY_MS = 86_400_000;
 const DUBAI_OFFSET = 4 * 3_600_000;
 const REMINDER_OUTCOMES = new Set(["call_back", "follow_up"]);
-const OUTCOMES = ["ringing_but_no_response", "switched_off", "not_reachable", "number_forwarded_to_voicemail", ...REMINDER_OUTCOMES, "no_answer", "busy", "wrong_number", "number_not_in_use", "connected", "not_interested", "qualified", "account_registered", "do_not_call"];
-const CLOSED = new Set(["wrong_number", "number_not_in_use", "not_interested", "do_not_call"]);
+const OUTCOMES = ["ringing_but_no_response", "switched_off", "not_reachable", "number_forwarded_to_voicemail", ...REMINDER_OUTCOMES, "no_answer", "busy", "no_incoming_calls", "language_barrier", "wrong_number", "invalid_number", "number_not_in_use", "connected", "not_interested", "qualified", "account_registered", "do_not_call"];
+const CLOSED = new Set(["invalid_number", "wrong_number", "number_not_in_use", "not_interested", "do_not_call"]);
 const PURCHASED_SOURCE = /^(COMEXFOREX|purchased data)$/i;
 const staffFilter = { enabled: true, role: "manager", invitedBy: { $ne: null }, permissions: "crm" };
 const { indiaVoiceConfigured } = require("./crmIndiaVoiceConfig");
@@ -27,6 +27,8 @@ const contactable = { lastOutcome: { $ne: "do_not_call" } };
 const unworkedFilter = { status: "new", accountOpened: { $ne: true } };
 const unassignedFilter = { assignedTo: null, assignmentPending: false, ...unworkedFilter, ...contactable };
 const pendingCallFilter = { ...unworkedFilter, assignedTo: { $ne: null }, lastOutcome: { $in: [null, ""] }, followUpAt: null };
+const awaitingRemarkFilter = { status: "worked", lastOutcome: { $in: [null, ""] } };
+const savedRemarkFilter = { lastOutcome: { $type: "string", $ne: "" } };
 const registeredLeadFilter = { registeredAt: { $type: "date" } };
 const bankFilter = { ...unassignedFilter, manualDistributionOnly: { $ne: true } };
 const objectIdPattern = /^[a-f\d]{24}$/i;
@@ -463,7 +465,7 @@ async function distribute() {
   }
 }
 
-async function dataBankCounts(assignedTo = null) {
+async function dataBankCounts(assignedTo = null, session) {
   const facets = {
     remarks: [{ $group: { _id: { $ifNull: ["$lastOutcome", ""] }, count: { $sum: 1 } } }],
     registrations: [{ $match: registeredLeadFilter }, { $count: "count" }],
@@ -471,6 +473,7 @@ async function dataBankCounts(assignedTo = null) {
   const pipeline = [];
   if (assignedTo) {
     pipeline.push({ $match: { assignedTo } });
+    facets.awaitingRemark = [{ $match: awaitingRemarkFilter }, { $count: "count" }];
     facets.pendingCalls = [{ $match: pendingCallFilter }, { $count: "count" }];
   } else {
     facets.stock = [
@@ -478,7 +481,8 @@ async function dataBankCounts(assignedTo = null) {
       { $group: { _id: null, available: { $sum: 1 }, reserved: { $sum: { $cond: [{ $eq: ["$manualDistributionOnly", true] }, 1, 0] } } } },
     ];
   }
-  const [counts] = await Lead.aggregate([...pipeline, { $facet: facets }]);
+  const query = Lead.aggregate([...pipeline, { $facet: facets }]);
+  const [counts] = await (session ? query.session(session) : query);
   const byRemark = new Map(counts.remarks.map(row => [row._id, row.count]));
   const summary = {
     total: counts.remarks.reduce((sum, row) => sum + row.count, 0),
@@ -486,7 +490,11 @@ async function dataBankCounts(assignedTo = null) {
     withoutRemark: byRemark.get("") || 0,
     websiteRegistrations: counts.registrations[0]?.count || 0,
   };
-  if (assignedTo) return { ...summary, pendingToCall: counts.pendingCalls[0]?.count || 0 };
+  if (assignedTo) return {
+    ...summary, pendingToCall: counts.pendingCalls[0]?.count || 0,
+    awaitingRemark: counts.awaitingRemark[0]?.count || 0,
+    withRemark: summary.total - summary.withoutRemark,
+  };
   const { available = 0, reserved = 0 } = counts.stock[0] || {};
   return { ...summary, available, autoAvailable: available - reserved };
 }
@@ -615,7 +623,8 @@ async function listLeads(principal, query) {
     filter.$and.push({ lastOutcome: outcome });
   }
   const list = {
-    awaiting_outcome: { status: "worked", lastOutcome: null },
+    awaiting_outcome: awaitingRemarkFilter,
+    with_remark: savedRemarkFilter,
     queue: { assignedTo: { $ne: null }, ...readyFilter(new Date()) },
     unassigned: unassignedFilter,
     pending_to_call: pendingCallFilter,
@@ -798,4 +807,4 @@ async function history(principal, id, scope) {
 }
 
 module.exports = { transferableLead, activeStaff, unassignedFilter, bankFilter, formatLead, TARGET, CrmError, staffFilter, hashmiAgentPattern, contactable, asId, assertRequestId, dubaiDay, staffScope, pageNumber, searchFilter, ensureCrmIndexes, importLeads, importOutcomes, syncRegisteredLeads,
-  reconcileAttemptedLeads, distribute, overview, followUpReport, listLeads, listClients, renameLead, setLeadEmail, transferLead, setReminder, importLeadEmails, assignedLeadByPhone, recordOutcome, history, planAssignments };
+  reconcileAttemptedLeads, distribute, overview, dataBankCounts, followUpReport, listLeads, listClients, renameLead, setLeadEmail, transferLead, setReminder, importLeadEmails, assignedLeadByPhone, recordOutcome, history, planAssignments };
