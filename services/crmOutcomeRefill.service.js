@@ -2,7 +2,7 @@ const mongoose = require("mongoose");
 const Staff = require("../models/AdminAccount");
 const Call = require("../models/CrmCall");
 const Lead = require("../models/CrmLead");
-const { ensureCrmIndexes, staffFilter, bankFilter, formatLead, recordOutcome, distribute } = require("./crm.service");
+const { ensureCrmIndexes, staffFilter, bankFilter, formatLead, recordOutcome, distribute, asId, dataBankCounts } = require("./crm.service");
 
 async function allocate(eventKey, requester, session) {
   const event = await Call.findOne({ eventKey, kind: "outcome" }, null, { session })
@@ -28,7 +28,9 @@ async function saveOutcome(principal, id, body) {
   const save = () => mongoose.connection.transaction(async session => {
     const result = await recordOutcome(principal, id, body, session);
     const replacement = await allocate("outcome:" + body.requestId, principal.id, session);
-    return { ...result, refreshQueue: true, replacement };
+    if (principal.adminRole === "owner") return { ...result, refreshQueue: true, replacement };
+    const myDataBank = await dataBankCounts(asId(principal.id), session);
+    return { ...result, refreshQueue: true, replacement, myDataBank };
   });
   try { return await save(); }
   catch (error) {

@@ -47,7 +47,7 @@ router.post("/assistant/transcribe", (req, res, next) => uploadQuestion(req, res
 
 router.get("/overview", run(async (req, res) => {
   const report = await crm.overview(req.principal, req.query.day, req.query.scope);
-  res.json({ ...report, indiaVoiceConfigured: indiaVoice.configured() });
+  res.set("Cache-Control", "no-store").json({ ...report, indiaVoiceConfigured: indiaVoice.configured() });
 }));
 router.get("/client-financials", require("../controllers/clientFinancials").staffFinancials);
 const ibReports = require("../controllers/adminIbFunding");
@@ -62,7 +62,7 @@ router.get("/leads", run(async (req, res) => {
     return res.json(await referrals.listIbClients(req.principal, req.query));
   }
   const read = req.query.view === "clients" ? crm.listClients : crm.listLeads;
-  res.json(await read(req.principal, req.query));
+  res.set("Cache-Control", "no-store").json(await read(req.principal, req.query));
 }));
 router.get("/leads/:id/history", run(async (req, res) => res.json(await crm.history(req.principal, req.params.id, req.query.scope))));
 
@@ -208,6 +208,10 @@ router.post("/browser-dial", run(async (req, res) => {
   const result = leadId ? await dialer.dial(req.principal, leadId, requestId, sipUser)
     : await dialer.dialNumber(req.principal, phone, requestId, sipUser);
   res.set("Cache-Control", "no-store").json(result);
+}));
+router.post("/browser-dial/attempt", run(async (req, res) => {
+  await dialer.markBrowserAttempt(req.principal, req.body?.phone, req.body?.requestId);
+  res.sendStatus(204);
 }));
 router.post("/leads/:id/dial", run(async (req, res) => {
   res.json(await dialer.dial(req.principal, req.params.id, req.body?.requestId));

@@ -27,6 +27,7 @@ const schema = new mongoose.Schema({
   dialRequest: {
     _id: false,
     key: String,
+    agent: mongoose.Schema.Types.ObjectId,
     state: String,
     startedAt: Date,
     callId: String,
