@@ -11,6 +11,10 @@ async function checkIn(agent, version, start, end) {
   await Shift.updateMany({ agent, version: { $lt: version }, end: { $gt: start } }, { $set: { end: start, reason: "new_login" } });
 }
 
+async function extendExpiry(agent, version, end) {
+  await Shift.updateOne({ _id: String(agent) + ":" + version, reason: "expiry" }, { $max: { end } });
+}
+
 async function checkOut(id, token, now = new Date()) {
   const start = new Date(token.iat * 1000);
   await mongoose.connection.transaction(async session => {
@@ -46,4 +50,4 @@ async function report(ids, range, now = new Date()) {
   const shifts = await Shift.find({ agent: { $in: ids }, start: { $lt: range.end }, end: { $gt: range.start } }).sort({ start: 1 }).lean();
   return summarize(shifts, range.start, range.end, now);
 }
-module.exports = { checkIn, checkOut, report, summarize };
+module.exports = { checkIn, extendExpiry, checkOut, report, summarize };

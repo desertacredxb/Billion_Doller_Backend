@@ -63,6 +63,11 @@ test("first enrollment requires email verification and a new strong password, wi
   const claims = jwt.verify(verified.data.token, process.env.JWT_SECRET, { audience: "bdfx-admin", issuer: "bdfx-auth" });
   assert.equal(claims.kind, "admin"); assert.equal(claims.version, 1);
   assert.ok(claims.exp - claims.iat <= 7200);
+  assert.equal(claims.separateCrmSession, true);
+  const crm = jwt.verify(verified.data.crmSession.token, process.env.JWT_SECRET, { audience: "bdfx-crm", issuer: "bdfx-auth" });
+  assert.equal(crm.exp - claims.iat, 1800);
+  assert.equal(crm.version, claims.version);
+  assert.equal(crm.exp, verified.data.crmSession.expiresAt);
   assert.equal(verified.data.user.passwordHash, undefined);
   assert.equal((await f.call("verifyCode", { challengeId: request.data.challengeId, code: "123456", newPassword: "a-new-test-password-123" })).code, 400);
 });
@@ -121,4 +126,29 @@ test("a new owner email revokes the legacy arbitrary address without allowing th
   assert.equal(f.state.sent.length, 0);
   assert.equal((await f.call("verifyCode", { challengeId: legacy.data.challengeId, code: "123456" })).code, 400);
   delete process.env.ADMIN_OWNER_EMAILS;
+});
+
+test("CRM activity renews only the CRM session and keeps the original attendance check-in", () => {
+  const { issueCrmSession } = require("../services/crmSession");
+  const auth = require("../middleware/authMiddleware");
+  fixture();
+  const now = Math.floor(Date.now() / 1000);
+  const renewed = issueCrmSession("caller", "staff@example.invalid", 2, now - 3 * 3600, now);
+  function accepts(token, baseUrl, path, method = "GET") {
+    let accepted = false;
+    auth({ headers: { authorization: "Bearer " + token }, baseUrl, path, method }, response(), () => { accepted = true; });
+    return accepted;
+  }
+  const claims = jwt.verify(renewed.token, process.env.JWT_SECRET);
+  assert.equal(claims.iat, now - 3 * 3600);
+  assert.equal(claims.exp, now + 1800);
+  assert.ok(accepts(renewed.token, "/api/crm", "/calling-period"));
+  assert.ok(accepts(renewed.token, "/api/auth", "/admin/session"));
+  assert.equal(accepts(renewed.token, "/api/auth", "/users"), false);
+  assert.equal(accepts(renewed.token, "/api/payment", "/"), false);
+  const expired = issueCrmSession("caller", "staff@example.invalid", 2, now - 3600, now - 1800);
+  assert.equal(accepts(expired.token, "/api/crm", "/session/activity", "POST"), false);
+  const general = jwt.sign({ kind: "admin", separateCrmSession: true }, process.env.JWT_SECRET, { expiresIn: "2h" });
+  assert.equal(accepts(general, "/api/crm", "/overview"), false);
+  assert.ok(accepts(general, "/api/operations", "/overview"));
 });

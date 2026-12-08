@@ -4,6 +4,7 @@ const jwt = require("jsonwebtoken");
 const AdminAccount = require("../models/AdminAccount");
 const sendEmail = require("../utils/sendEmail");
 const { adminEmails, normalizeEmail } = require("../middleware/accessControl");
+const { issueCrmSession } = require("../services/crmSession");
 const { roleFor, PERMISSIONS } = require("../services/adminPolicy");
 
 function createController({ admins = AdminAccount, send = sendEmail, randomCode = () => String(crypto.randomInt(100000, 1000000)), now = () => new Date() } = {}) {
@@ -57,16 +58,18 @@ function createController({ admins = AdminAccount, send = sendEmail, randomCode 
       const consumed = await admins.findOneAndUpdate({ _id: admin._id, challengeId, otpHash: admin.otpHash, otpExpiresAt: { $gt: now() }, enabled: { $ne: false }, authVersion: admin.authVersion || 0 }, update, { new: true });
       if (!consumed || !roleFor(consumed)) return invalid(res);
       const role = roleFor(consumed);
-      const token = jwt.sign({ kind: "admin", email: consumed.email, version: consumed.authVersion }, process.env.JWT_SECRET,
+      const crmAccess = role === "owner" || consumed.permissions?.some(value => ["crm", "crm_view", "crm_team"].includes(value));
+      const loginAt = Math.floor(Date.now() / 1000);
+      const crmSession = crmAccess ? issueCrmSession(consumed._id, consumed.email, consumed.authVersion, loginAt) : undefined;
+      const token = jwt.sign({ kind: "admin", email: consumed.email, version: consumed.authVersion, iat: loginAt, ...(crmSession && { separateCrmSession: true }) }, process.env.JWT_SECRET,
         { subject: String(consumed._id), issuer: "bdfx-auth", audience: "bdfx-admin", expiresIn: "2h" });
       if (role === "manager" && consumed.permissions?.includes("crm")) {
-        const { iat, exp } = jwt.decode(token);
-        await require("../services/crmAttendance.service").checkIn(consumed._id, consumed.authVersion, new Date(iat * 1000), new Date(exp * 1000));
+        await require("../services/crmAttendance.service").checkIn(consumed._id, consumed.authVersion, new Date(loginAt * 1000), new Date(crmSession.expiresAt * 1000));
       }
       res.set("Cache-Control", "no-store");
       req.principal = { id: String(consumed._id), email: consumed.email, isAdmin: true, adminRole: role };
       req.auditEvent = admin.resetPassword ? "admin.password_setup_or_recovery" : "admin.sign_in";
-      res.json({ token, user: { email: consumed.email, fullName: consumed.fullName || (role === "owner" ? "BDFX Owner" : "BDFX Manager"), role, permissions: role === "owner" ? PERMISSIONS : consumed.permissions || [] } });
+      res.json({ token, crmSession, user: { email: consumed.email, fullName: consumed.fullName || (role === "owner" ? "BDFX Owner" : "BDFX Manager"), role, permissions: role === "owner" ? PERMISSIONS : consumed.permissions || [] } });
     } catch (error) { next(error); }
   }
   return { requestCode, verifyCode };

@@ -1,3 +1,4 @@
+const axios = require("axios");
 const Staff = require("../models/AdminAccount");
 const { CrmError, dubaiDay, staffFilter } = require("./crm.service");
 const { confirmedCounts, target } = require("./crmConnected.service");
@@ -21,17 +22,28 @@ async function readSchedules(from, through, until) {
   for (const [id, entry] of scheduleCache) if (entry.expires <= Date.now()) scheduleCache.delete(id);
   if (scheduleCache.has(key)) return scheduleCache.get(key).result;
   const result = (async () => {
-    const response = await fetch(url, {
-      headers: { "X-BDFX-Business-Report-Key": token }, redirect: "error", signal: AbortSignal.timeout(25000),
-    });
-    if (!response.ok) throw new Error("HTTP " + response.status);
-    const data = await response.json();
+    const headers = { "X-BDFX-Business-Report-Key": token };
+    let data;
+    try {
+      const response = await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(25000) });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      data = await response.json();
+    } catch (error) {
+      if (error.name !== "TypeError") throw error;
+      // Respect the deployment's HTTPS proxy when the native transport cannot connect.
+      const response = await axios.get(url.href, { headers, timeout: 25000, maxRedirects: 0, maxContentLength: 256000 });
+      data = response.data;
+    }
     if (data?.from !== from || data.through !== through || data.until !== until || !Array.isArray(data.employees)) return null;
     return data.employees.filter(row => [row?.scheduledDays, row?.scheduledToDate].every(value =>
       Number.isFinite(value) && value >= 0 && value <= 31 && Number.isInteger(value * 2)) &&
       row.scheduledToDate <= row.scheduledDays);
   })().catch(error => {
-    console.warn("CRM HR schedule unavailable:", /^HTTP \d{3}$/.test(error.message) ? error.message : error.name);
+    const status = error.response?.status;
+    const code = error.cause?.code || error.code;
+    const category = /^HTTP \d{3}$/.test(error.message) ? error.message : Number.isInteger(status) ? "HTTP " + status :
+      /^[A-Z_0-9]{2,45}$/.test(code || "") ? code : error.name;
+    console.warn("CRM HR schedule unavailable:", category);
     return null;
   });
   scheduleCache.set(key, { result, expires: Date.now() + 60_000 });

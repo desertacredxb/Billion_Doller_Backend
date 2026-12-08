@@ -1,3 +1,4 @@
+const { audience: crmAudience } = require("../services/crmSession");
 const User = require("../models/User");
 const Account = require("../models/account.model");
 const Ticket = require("../models/Ticket");
@@ -15,7 +16,7 @@ function createAccessControl({ users = User, accounts = Account, tickets = Ticke
       const token = req.user;
       if (!token) return deny(res, 401);
       if (token.kind === "admin") {
-        if (token.iss !== "bdfx-auth" || token.aud !== "bdfx-admin") return deny(res, 401);
+        if (token.iss !== "bdfx-auth" || !["bdfx-admin", crmAudience].includes(token.aud)) return deny(res, 401);
         const admin = await admins.findOne({ _id: token.sub, email: normalizeEmail(token.email), authVersion: token.version });
         const role = roleFor(admin);
         if (!role) return deny(res, 401);
