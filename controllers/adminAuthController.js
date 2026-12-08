@@ -1,11 +1,13 @@
 const crypto = require("node:crypto");
 const bcrypt = require("bcryptjs");
-const jwt = require("jsonwebtoken");
 const AdminAccount = require("../models/AdminAccount");
 const sendEmail = require("../utils/sendEmail");
 const { adminEmails, normalizeEmail } = require("../middleware/accessControl");
-const { issueCrmSession } = require("../services/crmSession");
+const { issueCrmSession, issueAdminSession, adminAudience, adminIdleSeconds, crmIdleSeconds } = require("../services/crmSession");
 const { roleFor, PERMISSIONS } = require("../services/adminPolicy");
+
+const canUseCrm = (role, permissions) => role === "owner" ||
+  permissions?.some(value => ["crm", "crm_view", "crm_team"].includes(value)) === true;
 
 function createController({ admins = AdminAccount, send = sendEmail, randomCode = () => String(crypto.randomInt(100000, 1000000)), now = () => new Date() } = {}) {
   const hash = (id, code) => crypto.createHmac("sha256", process.env.JWT_SECRET).update(`${id}:${code}`).digest("hex");
@@ -58,21 +60,43 @@ function createController({ admins = AdminAccount, send = sendEmail, randomCode 
       const consumed = await admins.findOneAndUpdate({ _id: admin._id, challengeId, otpHash: admin.otpHash, otpExpiresAt: { $gt: now() }, enabled: { $ne: false }, authVersion: admin.authVersion || 0 }, update, { new: true });
       if (!consumed || !roleFor(consumed)) return invalid(res);
       const role = roleFor(consumed);
-      const crmAccess = role === "owner" || consumed.permissions?.some(value => ["crm", "crm_view", "crm_team"].includes(value));
+      const crmAccess = canUseCrm(role, consumed.permissions);
       const loginAt = Math.floor(Date.now() / 1000);
       const crmSession = crmAccess ? issueCrmSession(consumed._id, consumed.email, consumed.authVersion, loginAt) : undefined;
-      const token = jwt.sign({ kind: "admin", email: consumed.email, version: consumed.authVersion, iat: loginAt, ...(crmSession && { separateCrmSession: true }) }, process.env.JWT_SECRET,
-        { subject: String(consumed._id), issuer: "bdfx-auth", audience: "bdfx-admin", expiresIn: "2h" });
+      const session = issueAdminSession(consumed._id, consumed.email, consumed.authVersion, loginAt, loginAt, crmAccess);
       if (role === "manager" && consumed.permissions?.includes("crm")) {
         await require("../services/crmAttendance.service").checkIn(consumed._id, consumed.authVersion, new Date(loginAt * 1000), new Date(crmSession.expiresAt * 1000));
       }
       res.set("Cache-Control", "no-store");
       req.principal = { id: String(consumed._id), email: consumed.email, isAdmin: true, adminRole: role };
       req.auditEvent = admin.resetPassword ? "admin.password_setup_or_recovery" : "admin.sign_in";
-      res.json({ token, crmSession, user: { email: consumed.email, fullName: consumed.fullName || (role === "owner" ? "BDFX Owner" : "BDFX Manager"), role, permissions: role === "owner" ? PERMISSIONS : consumed.permissions || [] } });
+      res.json({ ...session, crmSession, user: { email: consumed.email, fullName: consumed.fullName || (role === "owner" ? "BDFX Owner" : "BDFX Manager"), role, permissions: role === "owner" ? PERMISSIONS : consumed.permissions || [] } });
     } catch (error) { next(error); }
   }
-  return { requestCode, verifyCode };
+  async function renewSession(req, res, next) {
+    try {
+      const { id, email, adminRole, permissions, isAdmin } = req.principal;
+      const { aud, version, iat } = req.user;
+      if (!isAdmin || aud !== adminAudience || !Number.isSafeInteger(iat) || !Number.isSafeInteger(version)) {
+        return res.status(401).json({ message: "Administrator sign-in required." });
+      }
+      const crmAccess = canUseCrm(adminRole, permissions);
+      const idle = req.body?.idleSeconds;
+      if (!Number.isInteger(idle) || idle < 0 || idle >= (crmAccess ? crmIdleSeconds : adminIdleSeconds)) {
+        return res.status(400).json({ message: "A recent activity timestamp is required." });
+      }
+      const activityAt = Math.floor(now().getTime() / 1000) - idle;
+      const session = issueAdminSession(id, email, version, iat, activityAt, crmAccess);
+      const crmSession = crmAccess ? issueCrmSession(id, email, version, iat, activityAt) : undefined;
+      if (adminRole === "manager" && permissions.includes("crm")) {
+        await require("../services/crmAttendance.service").extendExpiry(id, version, new Date(crmSession.expiresAt * 1000));
+      }
+      req.auditEvent = "admin.session_renewed";
+      res.set("Cache-Control", "no-store").json({ ...session, crmSession });
+    } catch (error) { next(error); }
+  }
+
+  return { requestCode, verifyCode, renewSession };
 }
 
 module.exports = { ...createController(), createController };
