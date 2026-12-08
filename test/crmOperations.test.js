@@ -213,6 +213,16 @@ test("a calling team leader receives member metrics and keeps only their own hea
     assert.ok(scope ? report.dataBank : report.myDataBank);
     assert.equal(scope ? report.myDataBank : report.dataBank, null);
   }
+  const oldPolicies = process.env.BDFX_CRM_TARGET_POLICIES;
+  t.after(() => {
+    if (oldPolicies === undefined) delete process.env.BDFX_CRM_TARGET_POLICIES;
+    else process.env.BDFX_CRM_TARGET_POLICIES = oldPolicies;
+  });
+  process.env.BDFX_CRM_TARGET_POLICIES = JSON.stringify({ [leader]: { teamOnly: true } });
+  const report = await overview(principal, "2026-12-07");
+  assert.equal(report.teamTargetsOnly, true);
+  assert.deepEqual(report.teamReportAgents.map(a => a.callTarget), [90, null]);
+  assert.deepEqual(report.agents.map(a => a.id), [leader]);
 });
 
 test("calling period totals cross Dubai month boundaries and an agent sees their own counts", async t => {

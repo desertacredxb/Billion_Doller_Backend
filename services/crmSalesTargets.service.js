@@ -141,7 +141,8 @@ async function reportFor(day, plan) {
   const month = monthRange(day.day);
   const directory = await Staff.find({ ...staffFilter, archivedAt: null, email: { $nin: ownerEmails() } })
     .select("_id fullName email permissions crmIbId crmTargets").maxTimeMS(timeout).lean();
-  const agents = callingStaff(directory, readCallingRoster(), day.day);
+  const roster = readCallingRoster();
+  const agents = callingStaff(directory, roster, day.day);
   const { matched, unresolved } = matchPlans(plan.staff, directory);
   const legacy = new Map(matched.map(row => [row.id, row.entry]));
   const people = agents.map(account => {
@@ -171,12 +172,16 @@ async function reportFor(day, plan) {
     const ftdsIncomplete = deposits.ftdUnpriced > 0;
     const incomplete = entry.metric === "ftd" ? ftdsIncomplete : entry.metric === "usd" && depositsIncomplete;
     const extraFtds = entry.metric === "ftd" ? Math.max(0, deposits.ftds - target) : null;
+    const extraDepositCents = entry.metric === "usd" && !incomplete ? Math.max(0, deposits.cents - target) : null;
+    const depositIncentiveBps = entry.metric === "usd" ? roster.targetPolicies[id]?.depositIncentiveBps ?? null : null;
+    const incentiveCents = incomplete ? null : extraFtds !== null ? extraFtds * plan.incentiveCents :
+      depositIncentiveBps !== null ? Math.round(extraDepositCents * depositIncentiveBps / 10_000) : null;
     return {
       id, name: entry.name, joiningDate: entry.joiningDate, eligibleDays, daysInMonth: month.days,
       metric: entry.metric, baseTarget: entry.monthlyTarget, target, achieved: achievement,
       depositCents: deposits.cents, qualifyingFtds: deposits.ftds, depositsIncomplete, ftdsIncomplete,
-      short: incomplete || target === null ? null : Math.max(0, target - achievement), incomplete, extraFtds,
-      incentiveCents: extraFtds === null || incomplete ? null : extraFtds * plan.incentiveCents,
+      short: incomplete || target === null ? null : Math.max(0, target - achievement), incomplete,
+      extraFtds, extraDepositCents, depositIncentiveBps, incentiveCents,
     };
   });
   return { rows, unresolved };
