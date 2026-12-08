@@ -261,9 +261,11 @@ test("calling period totals cross Dubai month boundaries and an agent sees their
     return groups;
   });
   t.mock.method(Staff, "find", filter => {
-    if (filter.email) return { select() { return this; }, lean: async () =>
+    if (filter.email?.$in) return { select() { return this; }, lean: async () =>
       [{ _id: previous, email: "old@example.test" }, { _id: me, email: "current@example.test" }] };
     assert.ok(filter.$or);
+    assert.equal(filter.archivedAt, null);
+    assert.deepEqual(filter.email.$nin, require("../services/adminPolicy").ownerEmails());
     const roster = [{ _id: me, fullName: "Me" }, { _id: previous, fullName: "Old" },
       { _id: "4", fullName: "Noncaller" }, { _id: "5", email: "ops@example.test" }];
     roster.push({ _id: colleague, fullName: "Former caller" });

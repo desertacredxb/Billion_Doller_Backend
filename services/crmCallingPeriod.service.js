@@ -1,4 +1,5 @@
 const axios = require("axios");
+const { ownerEmails } = require("./adminPolicy");
 const Staff = require("../models/AdminAccount");
 const { CrmError, dubaiDay, staffFilter } = require("./crm.service");
 const { confirmedCounts, target } = require("./crmConnected.service");
@@ -94,7 +95,7 @@ async function readTeamPeriod(from, through, until) {
     }
     totals.set(key, counts);
   }
-  const filter = { $or: [staffFilter, { _id: { $in: [...totals.keys()] } }] };
+  const filter = { archivedAt: null, email: { $nin: ownerEmails() }, $or: [staffFilter, { _id: { $in: [...totals.keys()] } }] };
   const staff = await Staff.find(filter).select("_id fullName email").sort({ fullName: 1, _id: 1 }).lean();
   const previousIds = new Set(aliases.map(pair => String(pair.previous)));
   const eligible = staff.filter(agent => !previousIds.has(String(agent._id)) &&

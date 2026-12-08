@@ -35,6 +35,7 @@ function createController({ admins = AdminAccount, now = () => new Date() } = {}
         const page = Math.max(1, Math.min(10000, parseInt(req.query.page, 10) || 1)), limit = 50;
         const delegated = req.principal.adminRole !== "owner";
         const filter = delegated ? delegatedCallerFilter(req.principal) : { $or: [{ email: { $in: ownerEmails() } }, { role: "manager", invitedBy: { $ne: null } }] };
+        filter.archivedAt = !delegated && req.query.archived === "true" ? { $type: "date" } : null;
         const [rows, total] = await Promise.all([admins.find(filter).select("+passwordHash").sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(), admins.countDocuments(filter)]);
         const data = rows.map(row => {
           if (!delegated) return serialize(row);
@@ -77,13 +78,24 @@ function createController({ admins = AdminAccount, now = () => new Date() } = {}
         const existing = await admins.findOne(target).lean();
         if (!existing || existing.role !== "manager" || !existing.invitedBy) return res.status(404).json({ message: "Manager not found." });
         if (ownerEmails().includes(normalizeEmail(existing.email)) || String(existing._id) === req.principal.id) return res.status(400).json({ message: "Owner access cannot be changed from the manager list." });
+        if (Object.hasOwn(req.body || {}, "archived")) {
+          const archive = req.body.archived;
+          if (delegated) return res.sendStatus(403);
+          if (typeof archive !== "boolean" || Object.keys(req.body).length !== 1) return res.status(400).json({ message: "Choose a single archive action." });
+          const changed = await admins.findOneAndUpdate({ ...target, email: existing.email, enabled: false, archivedAt: archive ? null : { $type: "date" } },
+            archive ? { $set: { archivedAt: now() } } : { $unset: { archivedAt: 1 } }, { new: true });
+          if (!changed) return res.status(409).json({ message: "Refresh the account list. Only disabled accounts can be archived or restored." });
+          req.auditEvent = archive ? "staff.archived" : "staff.restored";
+          req.auditTargetId = String(changed._id);
+          return res.json({ message: archive ? "Staff account archived." : "Staff account restored with login disabled." });
+        }
         let value;
         try { value = validateManager(req.body, true); } catch (error) { return res.status(400).json({ message: error.message }); }
         if (Object.hasOwn(req.body, "email") || Object.hasOwn(req.body, "role")) return res.status(400).json({ message: "A manager's email and owner role cannot be changed here. Disable the old manager and add a new email if needed." });
         const update = { $set: value, $inc: { authVersion: 1 }, $unset: { challengeId: 1, otpHash: 1, otpExpiresAt: 1, resetPassword: 1 } };
         if (value.enabled === false) update.$set.disabledAt = now();
         else if (value.enabled === true) update.$unset.disabledAt = 1;
-        const data = await admins.findOneAndUpdate({ ...target, email: existing.email }, update, { new: true, runValidators: true }).select("+passwordHash");
+        const data = await admins.findOneAndUpdate({ ...target, email: existing.email, archivedAt: null }, update, { new: true, runValidators: true }).select("+passwordHash");
         if (!data) return res.status(404).json({ message: "Manager not found." });
         if (existing.permissions?.includes("crm")) {
           const cut = now();
