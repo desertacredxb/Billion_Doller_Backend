@@ -6,7 +6,7 @@ const schema = new mongoose.Schema({
   name: { type: String, default: "", maxlength: 150 },
   contactName: { type: String, maxlength: 150 },
   email: { type: String, default: "", maxlength: 254 },
-  source: { type: String, default: "Upload", maxlength: 100 },
+  source: { type: String, default: "Upload", maxlength: 4096 },
   originalAgent: { type: String, default: "", maxlength: 254 },
   manualDistributionOnly: Boolean,
   assignmentPending: { type: Boolean, default: false },

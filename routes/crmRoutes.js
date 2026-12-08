@@ -3,6 +3,7 @@ const multer = require("multer");
 const auth = require("../middleware/authMiddleware");
 const access = require("../middleware/accessControl");
 const crm = require("../services/crm.service");
+const mondusImport = require("../services/mondusImport");
 const clientAssignments = require("../services/crmClientAssignment");
 const refills = require("../services/crmOutcomeRefill.service");
 const referrals = require("../services/crmIbClients.service");
@@ -74,6 +75,16 @@ router.patch("/leads/:id/name", run(async (req, res) => {
   const result = await crm.renameLead(req.principal, req.params.id, req.body?.name);
   req.auditEvent = "crm:lead-name-edited";
   req.auditDetails = { leadId: req.params.id, changedFields: ["name"] };
+  res.json(result);
+}));
+
+router.get("/mondus-records", access.owner, run(async (req, res) => {
+  res.set("Cache-Control", "no-store").json(await mondusImport.report(req.query.after, req.query.category));
+}));
+router.post("/mondus-records", access.owner, run(async (req, res) => {
+  const result = await mondusImport.saveRows(req.body?.rows);
+  req.auditEvent = "crm:mondus-import";
+  req.auditDetails = result;
   res.json(result);
 }));
 
