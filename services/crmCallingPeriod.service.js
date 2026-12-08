@@ -125,11 +125,14 @@ async function readTeamPeriod(from, through, until) {
   return { from, through, until, scheduleAvailable: schedules !== null, rows, teamTotals };
 }
 
-async function callingPeriod(principal, requestedStart, through) {
+async function callingPeriod(principal, requestedStart, through, period) {
   if (!through) throw new CrmError(400, "Choose a report date.");
   dubaiDay(through);
   const offset = Number(through.slice(-2)) >= 21 ? 0 : -1;
-  const from = monthDay(through, offset, 21), until = monthDay(through, offset + 1, 20);
+  if (period !== undefined && period !== "calendar") throw new CrmError(400, "Choose a supported calling period.");
+  const calendar = period === "calendar";
+  const from = calendar ? monthDay(through, 0, 1) : monthDay(through, offset, 21);
+  const until = calendar ? monthDay(through, 1, 0) : monthDay(through, offset + 1, 20);
   if ((requestedStart && requestedStart !== from) || from < firstCycle || through > dubaiDay().day) {
     throw new CrmError(400, "Choose a reporting date from 21 November 2026 through today in Dubai.");
   }
@@ -138,12 +141,13 @@ async function callingPeriod(principal, requestedStart, through) {
   // All callers share the same team totals. Only report roles receive the team roster.
   const now = Date.now();
   for (const [day, entry] of reportCache) if (entry.expires <= now) reportCache.delete(day);
-  if (!reportCache.has(through)) {
+  const key = from + "/" + through + "/" + until;
+  if (!reportCache.has(key)) {
     const result = readTeamPeriod(from, through, until);
-    reportCache.set(through, { result, expires: now + 30_000 });
-    result.catch(() => { if (reportCache.get(through)?.result === result) reportCache.delete(through); });
+    reportCache.set(key, { result, expires: now + 30_000 });
+    result.catch(() => { if (reportCache.get(key)?.result === result) reportCache.delete(key); });
   }
-  const report = await reportCache.get(through).result;
+  const report = await reportCache.get(key).result;
   return team ? report : { ...report, rows: report.rows.filter(row => row.id === String(principal.id)) };
 }
 

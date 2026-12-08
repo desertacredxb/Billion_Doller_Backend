@@ -1,0 +1,192 @@
+const Staff = require("../models/AdminAccount");
+const User = require("../models/User");
+const Broker = require("../models/Broker.model");
+const Account = require("../models/account.model");
+const Order = require("../models/Order");
+const { MIN_DEPOSIT_USD } = require("../config/depositLimits");
+const { CrmError, dubaiDay, staffFilter } = require("./crm.service");
+const { ownerEmails } = require("./adminPolicy");
+const { resolveLinks } = require("./crmIbClients.service");
+const { liveClients } = require("./businessFinance.service");
+
+const DAY_MS = 86_400_000;
+const nameKey = name => String(name || "").normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+const validMonth = /^\d{4}-(0[1-9]|1[0-2])$/;
+const validStaffId = /^[a-f0-9]{24}$/i;
+const timeout = 12_000;
+
+function readPlan(raw = process.env.BDFX_CRM_MONTHLY_TARGETS) {
+  if (!raw) return null;
+  try {
+    const { fromMonth, incentiveCents, minDepositCents = MIN_DEPOSIT_USD * 100, staff } = JSON.parse(raw);
+    if (!validMonth.test(fromMonth) || !Number.isSafeInteger(incentiveCents) || incentiveCents <= 0 ||
+        !Number.isSafeInteger(minDepositCents) || minDepositCents <= 0 || !Array.isArray(staff) || !staff.length) throw Error();
+    const keys = new Set();
+    for (const entry of staff) {
+      const { name, staffId, joiningDate, metric, monthlyTarget } = entry;
+      const key = staffId || nameKey(name);
+      if (typeof name !== "string" || !nameKey(name) || keys.has(key) || (staffId && !validStaffId.test(staffId)) ||
+          !["ftd", "usd"].includes(metric) || !Number.isSafeInteger(monthlyTarget) || monthlyTarget <= 0) throw Error();
+      if (joiningDate !== null) {
+        if (typeof joiningDate !== "string") throw Error();
+        dubaiDay(joiningDate);
+      }
+      keys.add(key);
+    }
+    return { fromMonth, incentiveCents, minDepositCents, staff };
+  } catch {
+    throw new CrmError(503, "Monthly target settings are unavailable.");
+  }
+}
+
+function monthRange(day) {
+  const [year, month] = day.split("-").map(Number);
+  const start = dubaiDay(day.slice(0, 7) + "-01").start;
+  const next = new Date(Date.UTC(year, month, 1) - 4 * 3_600_000);
+  return { start, next, days: (next - start) / DAY_MS };
+}
+
+function salesTarget(entry, month) {
+  const joined = entry.joiningDate ? dubaiDay(entry.joiningDate).start : month.start;
+  const from = new Date(Math.max(+month.start, +joined));
+  const days = Math.max(0, (month.next - from) / DAY_MS);
+  return { from, eligibleDays: days, target: Math.round(entry.monthlyTarget * days / month.days) };
+}
+
+function matchPlans(entries, accounts) {
+  const matched = new Map(), unresolved = [];
+  for (const entry of entries) {
+    const accountsForEntry = accounts.filter(account => entry.staffId ? String(account._id) === entry.staffId :
+      nameKey(account.fullName) === nameKey(entry.name));
+    if (accountsForEntry.length !== 1) {
+      unresolved.push(entry.name);
+      continue;
+    }
+    const account = accountsForEntry[0];
+    const id = String(account._id);
+    if (matched.has(id)) {
+      if (matched.get(id)) unresolved.push(matched.get(id).entry.name);
+      unresolved.push(entry.name);
+      matched.set(id, null);
+    } else {
+      matched.set(id, { id, account, entry });
+    }
+  }
+  return { matched: [...matched.values()].filter(Boolean), unresolved };
+}
+
+async function clientAccounts(people, agents) {
+  const brokers = await Broker.find({
+    status: "approved",
+    $or: [
+      { email: { $in: agents.map(agent => agent.email) } },
+      { _id: { $in: agents.map(agent => agent.crmIbId).filter(Boolean) } },
+    ],
+  }).collation({ locale: "en", strength: 2 }).select("_id email referralCode").maxTimeMS(timeout).lean();
+  const links = resolveLinks(agents, brokers);
+  const byBroker = new Map(), byCode = new Map();
+  for (const { agent, broker } of links) {
+    const id = String(agent._id), brokerId = String(broker._id);
+    byBroker.set(brokerId, byBroker.has(brokerId) ? null : id);
+    if (broker.referralCode) byCode.set(broker.referralCode, byCode.has(broker.referralCode) ? null : id);
+  }
+  const allowed = new Set(people.map(row => row.id));
+  const brokerIds = links.filter(({ broker }) => allowed.has(byBroker.get(String(broker._id)))).map(({ broker }) => broker._id);
+  const referralCodes = [...byCode].filter(([, id]) => allowed.has(id)).map(([code]) => code);
+  const users = await User.find({ $or: [
+    { referredByIB: { $in: brokerIds } },
+    { referredByIB: null, referralCode: { $in: referralCodes } },
+    { referredByIB: null, referralCode: { $in: [null, ""] }, crmAssignedAgent: { $in: [...allowed] } },
+  ] }).select("_id referredByIB referralCode +crmAssignedAgent").maxTimeMS(timeout).lean();
+  const owners = new Map();
+  for (const client of users) {
+    // Keep the registered referrer ahead of CRM assignment. Each client can credit only one staff member.
+    const staff = client.referredByIB ? byBroker.get(String(client.referredByIB)) :
+      client.referralCode ? byCode.get(client.referralCode) : String(client.crmAssignedAgent || "");
+    if (allowed.has(staff)) owners.set(String(client._id), staff);
+  }
+  if (!owners.size) return new Map();
+  const accounts = await Account.find({ ...liveClients, user: { $in: [...owners.keys()] } })
+    .select("_id user accountNo").maxTimeMS(timeout).lean();
+  return new Map(accounts.map(account => [String(account.accountNo), {
+    accountId: String(account._id), userId: String(account.user), agentId: owners.get(String(account.user)),
+  }]));
+}
+
+async function depositTotals(orders, accounts, rules, minDepositCents) {
+  const totals = new Map([...rules.keys()].map(id => [id, { ftds: 0, cents: 0, unpriced: 0, ftdUnpriced: 0 }]));
+  const seen = new Set();
+  for await (const order of orders) {
+    const linked = accounts.get(String(order.accountNo));
+    if (!linked || (order.account && String(order.account) !== linked.accountId)) continue;
+    const { userId, agentId } = linked;
+    const first = !seen.has(userId);
+    seen.add(userId);
+    if (order.updatedAt < rules.get(agentId).from) continue;
+    const row = totals.get(agentId);
+    const amount = Math.round(Number(order.creditedAmount) * 100);
+    if (!Number.isSafeInteger(amount) || amount <= 0) {
+      row.unpriced++;
+      if (first) row.ftdUnpriced++;
+      continue;
+    }
+    row.cents += amount;
+    if (first && amount >= minDepositCents) row.ftds++;
+  }
+  return totals;
+}
+
+async function reportFor(day, plan) {
+  const month = monthRange(day.day);
+  const agents = await Staff.find({ ...staffFilter, archivedAt: null, email: { $nin: ownerEmails() } })
+    .select("_id fullName email crmIbId").maxTimeMS(timeout).lean();
+  const { matched, unresolved } = matchPlans(plan.staff, agents);
+  const rules = new Map(matched.map(row => [row.id, salesTarget(row.entry, month)]));
+  const accounts = matched.length ? await clientAccounts(matched, agents) : new Map();
+  // The successful portal ledger is ordered over the client's entire history,
+  // including after a client has opened more than one live trading account.
+  const orders = accounts.size ? Order.find({
+    status: "SUCCESS", settlementAttempt: null, accountNo: { $in: [...accounts.keys()] }, updatedAt: { $lt: day.end },
+  }).select("accountNo account creditedAmount updatedAt").sort({ updatedAt: 1, _id: 1 }).maxTimeMS(timeout).lean().cursor() : [];
+  const totals = await depositTotals(orders, accounts, rules, plan.minDepositCents);
+  const rows = matched.map(({ id, entry }) => {
+    const { eligibleDays, target } = rules.get(id);
+    const deposits = totals.get(id);
+    const achievement = entry.metric === "ftd" ? deposits.ftds : deposits.cents;
+    const incomplete = entry.metric === "ftd" ? deposits.ftdUnpriced > 0 : deposits.unpriced > 0;
+    const extraFtds = entry.metric === "ftd" ? Math.max(0, deposits.ftds - target) : null;
+    return {
+      id, name: entry.name, joiningDate: entry.joiningDate, eligibleDays, daysInMonth: month.days,
+      metric: entry.metric, baseTarget: entry.monthlyTarget, target, achieved: achievement,
+      short: incomplete ? null : Math.max(0, target - achievement), incomplete, extraFtds,
+      incentiveCents: extraFtds === null || incomplete ? null : extraFtds * plan.incentiveCents,
+    };
+  });
+  return { rows, unresolved };
+}
+
+const cache = new Map();
+async function salesTargets(principal, requestedDay) {
+  const today = dubaiDay();
+  const day = dubaiDay(requestedDay);
+  if (day.day > today.day) throw new CrmError(400, "Choose a reporting date through today in Dubai.");
+  const plan = readPlan();
+  if (!plan || day.day.slice(0, 7) < plan.fromMonth) {
+    return { configured: !!plan, fromMonth: plan?.fromMonth, day: day.day, rows: [] };
+  }
+  const now = Date.now();
+  for (const [key, cached] of cache) if (cached.expires <= now) cache.delete(key);
+  if (!cache.has(day.day)) {
+    const result = reportFor(day, plan);
+    cache.set(day.day, { result, expires: now + 45_000 });
+    result.catch(() => { if (cache.get(day.day)?.result === result) cache.delete(day.day); });
+  }
+  const report = await cache.get(day.day).result;
+  const owner = principal.adminRole === "owner";
+  return { configured: true, fromMonth: plan.fromMonth, day: day.day,
+    minDepositCents: plan.minDepositCents, rateCents: plan.incentiveCents,
+    rows: owner ? report.rows : report.rows.filter(row => row.id === String(principal.id)),
+    ...(owner ? { unresolved: report.unresolved } : {}) };
+}
+
+module.exports = { salesTargets, readPlan, monthRange, salesTarget, matchPlans, depositTotals };

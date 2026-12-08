@@ -13,6 +13,7 @@ const { AUDIO_LIMIT, createCrmAssistant } = require("../services/crmAssistant.se
 
 const callPay = require("../services/crmCallPay.service");
 const { callingPeriod } = require("../services/crmCallingPeriod.service");
+const { salesTargets } = require("../services/crmSalesTargets.service");
 const ibWallet = require("../services/crmIbWallet.service");
 const batches = require("../services/crmDistribution.service");
 const { canManageLeadData } = require("../services/adminPolicy");
@@ -52,7 +53,10 @@ router.get("/overview", run(async (req, res) => {
   res.set("Cache-Control", "no-store").json({ ...report, indiaVoiceConfigured: indiaVoice.configured() });
 }));
 router.get("/calling-period", run(async (req, res) => {
-  res.set("Cache-Control", "no-store").json(await callingPeriod(req.principal, req.query.from, req.query.through));
+  res.set("Cache-Control", "no-store").json(await callingPeriod(req.principal, req.query.from, req.query.through, req.query.period));
+}));
+router.get("/sales-targets", run(async (req, res) => {
+  res.set("Cache-Control", "private, no-store").json(await salesTargets(req.principal, req.query.day));
 }));
 router.get("/client-financials", require("../controllers/clientFinancials").staffFinancials);
 const ibReports = require("../controllers/adminIbFunding");
