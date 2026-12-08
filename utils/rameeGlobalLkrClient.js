@@ -19,18 +19,47 @@ function createLkrClient({ baseUrl, agentCode, accessKey, fetchImpl = fetch, cur
   async function request(path, payload) {
     const endpoint = new URL(base);
     endpoint.pathname = base.pathname.replace(/\/$/, "") + path;
-    const response = await fetchImpl(endpoint, {
-      method: "POST",
-      headers: { "X-Agent-Code": agentCode, "Content-Type": "application/json" },
-      body: JSON.stringify({ data: cipher.encrypt(payload) }),
-      redirect: "error",
-      signal: AbortSignal.timeout(10000),
-    }).catch(() => {
+    
+const encryptedBody = JSON.stringify({
+  data: cipher.encrypt(payload)
+});
+
+// Temporary staging diagnostics
+console.log("[RAMEE LKR] OUTGOING REQUEST", {
+  method: "POST",
+  endpoint: endpoint.href,
+  headers: {
+    "X-Agent-Code": "[REDACTED]",
+    "Content-Type": "application/json"
+  },
+  payload,
+  encryptedBody
+});
+
+const response = await fetchImpl(endpoint, {
+  method: "POST",
+  headers: {
+    "X-Agent-Code": agentCode,
+    "Content-Type": "application/json"
+  },
+  body: encryptedBody,
+  redirect: "error",
+  signal: AbortSignal.timeout(10000),
+}).catch(() => {
+  throw new Error("Could not reach RameeGlobalPay.");
+});
+
+const responseText = await response.text();
+
+console.log("[RAMEE LKR] INCOMING RESPONSE", {
+  httpStatus: response.status,
+  responseBody: responseText
+}).catch(() => {
       throw new Error("Could not reach RameeGlobalPay.");
     });
     if (!response.ok) throw new Error(`RameeGlobalPay request returned HTTP ${response.status}.`);
     let result;
-    try { result = await response.json(); } catch {
+    try { result = JSON.parse(responseText); } catch {
       throw new Error("RameeGlobalPay did not return a valid JSON response.");
     }
     if (!result || typeof result !== "object" || Array.isArray(result) || result.success === false) {
