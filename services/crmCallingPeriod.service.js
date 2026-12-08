@@ -22,15 +22,18 @@ async function readSchedules(from, through, until) {
   if (scheduleCache.has(key)) return scheduleCache.get(key).result;
   const result = (async () => {
     const response = await fetch(url, {
-      headers: { "X-BDFX-Business-Report-Key": token }, redirect: "error", signal: AbortSignal.timeout(8000),
+      headers: { "X-BDFX-Business-Report-Key": token }, redirect: "error", signal: AbortSignal.timeout(25000),
     });
-    if (!response.ok) return null;
+    if (!response.ok) throw new Error("HTTP " + response.status);
     const data = await response.json();
     if (data?.from !== from || data.through !== through || data.until !== until || !Array.isArray(data.employees)) return null;
     return data.employees.filter(row => [row?.scheduledDays, row?.scheduledToDate].every(value =>
       Number.isFinite(value) && value >= 0 && value <= 31 && Number.isInteger(value * 2)) &&
       row.scheduledToDate <= row.scheduledDays);
-  })().catch(() => null);
+  })().catch(error => {
+    console.warn("CRM HR schedule unavailable:", /^HTTP \d{3}$/.test(error.message) ? error.message : error.name);
+    return null;
+  });
   scheduleCache.set(key, { result, expires: Date.now() + 60_000 });
   return result;
 }
@@ -43,38 +46,67 @@ function matchedSchedule(agent, schedules) {
   return matches.length === 1 ? matches[0] : null;
 }
 
+function reportRoster() {
+  // Deployment-specific account references stay outside the code repository.
+  return JSON.parse(process.env.BDFX_CALLING_REPORT_ROSTER || "{}");
+}
+
+async function resolveAliases(pairs = []) {
+  if (!pairs.length) return [];
+  const staff = await Staff.find({ email: { $in: pairs.flat() } }).select("_id email").lean();
+  const ids = new Map(staff.map(person => [person.email, person._id]));
+  return pairs.filter(([oldLogin, currentLogin]) => ids.has(oldLogin) && ids.has(currentLogin))
+    .map(([oldLogin, currentLogin]) => ({ previous: ids.get(oldLogin), current: ids.get(currentLogin) }));
+}
+
+const targetFields = ["monthlyTarget", "pending", "targetToDate", "shortToDate", "dayTarget", "dayShort"];
+
 async function readTeamPeriod(from, through, until) {
+  const roster = reportRoster();
+  const aliases = await resolveAliases(roster.aliases);
   const [days, schedules] = await Promise.all([
-    confirmedCounts(dubaiDay(from).start, dubaiDay(through).end), readSchedules(from, through, until),
+    confirmedCounts(dubaiDay(from).start, dubaiDay(through).end, undefined, aliases),
+    readSchedules(from, through, until),
   ]);
   const totals = new Map();
+  const emptyCounts = { connected: 0, unique: 0, dayConnected: 0, dayUnique: 0 };
   for (const { _id, unique, repeats, unresolved } of days) {
     const key = String(_id.agent);
-    const counts = totals.get(key) || { connected: 0, unique: 0 };
-    counts.connected += unique + repeats + unresolved;
+    const counts = totals.get(key) || { ...emptyCounts };
+    const connected = unique + repeats + unresolved;
+    counts.connected += connected;
     counts.unique += unique;
+    if (_id.day === through) {
+      counts.dayConnected += connected;
+      counts.dayUnique += unique;
+    }
     totals.set(key, counts);
   }
   const filter = { $or: [staffFilter, { _id: { $in: [...totals.keys()] } }] };
   const staff = await Staff.find(filter).select("_id fullName email").sort({ fullName: 1, _id: 1 }).lean();
-  const rows = staff.map(agent => {
-    const id = String(agent._id), counts = totals.get(id) || { connected: 0, unique: 0 };
+  const previousIds = new Set(aliases.map(pair => String(pair.previous)));
+  const eligible = staff.filter(agent => !previousIds.has(String(agent._id)) &&
+    !roster.excludeEmails?.includes(agent.email) && !roster.excludeNames?.includes(agent.fullName?.trim()));
+  const rows = eligible.map(agent => {
+    const id = String(agent._id), counts = totals.get(id) || emptyCounts;
     const schedule = matchedSchedule(agent, schedules);
     const monthlyTarget = schedule ? schedule.scheduledDays * target : null;
-    return { id, name: agent.fullName || agent.email, ...counts, monthlyTarget,
-      pending: schedule ? Math.max(0, monthlyTarget - counts.unique) : null,
-      shortToDate: schedule ? Math.max(0, schedule.scheduledToDate * target - counts.unique) : null,
+    const targetToDate = schedule ? schedule.scheduledToDate * target : null;
+    const fraction = schedule?.workdays?.[through];
+    const dayTarget = [0, 0.5, 1].includes(fraction) ? fraction * target : null;
+    return { id, name: agent.fullName || agent.email, ...counts, monthlyTarget, targetToDate, dayTarget,
+      pending: monthlyTarget === null ? null : Math.max(0, monthlyTarget - counts.unique),
+      shortToDate: targetToDate === null ? null : Math.max(0, targetToDate - counts.unique),
+      dayShort: dayTarget === null ? null : Math.max(0, dayTarget - counts.dayUnique),
     };
   });
-  const teamTotals = { connected: 0, unique: 0, monthlyTarget: null, pending: null, shortToDate: null,
-    scheduled: 0, accounts: rows.length };
+  const teamTotals = { ...emptyCounts, monthlyTarget: null, pending: null, shortToDate: null, targetToDate: null,
+    dayTarget: null, dayShort: null, scheduled: 0, accounts: rows.length };
   for (const row of rows) {
-    teamTotals.connected += row.connected;
-    teamTotals.unique += row.unique;
-    if (row.monthlyTarget === null) continue;
-    teamTotals.scheduled++;
-    for (const key of ["monthlyTarget", "pending", "shortToDate"]) {
-      teamTotals[key] = (teamTotals[key] || 0) + row[key];
+    for (const key of Object.keys(emptyCounts)) teamTotals[key] += row[key];
+    if (row.monthlyTarget !== null) teamTotals.scheduled++;
+    for (const key of targetFields) {
+      if (row[key] !== null) teamTotals[key] = (teamTotals[key] || 0) + row[key];
     }
   }
   return { from, through, until, scheduleAvailable: schedules !== null, rows, teamTotals };
