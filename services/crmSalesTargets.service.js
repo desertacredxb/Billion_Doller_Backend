@@ -200,9 +200,11 @@ async function salesTargets(principal, requestedDay) {
   }
   const report = await cache.get(day.day).result;
   const owner = principal.adminRole === "owner";
+  const viewTeam = owner || (principal.adminRole === "manager" &&
+    principal.permissions?.includes("crm") && principal.permissions.includes("crm_sales_team"));
   return { configured: true, fromMonth: plan.fromMonth, day: day.day,
     minDepositCents: plan.minDepositCents, rateCents: plan.incentiveCents,
-    rows: owner ? report.rows : report.rows.filter(row => row.id === String(principal.id)),
+    rows: viewTeam ? report.rows : report.rows.filter(row => row.id === String(principal.id)),
     ...(owner ? { unresolved: report.unresolved } : {}) };
 }
 
