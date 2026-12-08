@@ -63,6 +63,7 @@ test("first enrollment requires email verification and a new strong password, wi
   const claims = jwt.verify(verified.data.token, process.env.JWT_SECRET, { audience: "bdfx-admin", issuer: "bdfx-auth" });
   assert.equal(claims.kind, "admin"); assert.equal(claims.version, 1);
   assert.ok(claims.exp - claims.iat <= 7200);
+  assert.equal(verified.data.expiresAt, claims.exp);
   assert.equal(claims.separateCrmSession, true);
   const crm = jwt.verify(verified.data.crmSession.token, process.env.JWT_SECRET, { audience: "bdfx-crm", issuer: "bdfx-auth" });
   assert.equal(crm.exp - claims.iat, 1800);
@@ -144,6 +145,7 @@ test("CRM activity renews only the CRM session and keeps the original attendance
   assert.equal(claims.exp, now + 1800);
   assert.ok(accepts(renewed.token, "/api/crm", "/calling-period"));
   assert.ok(accepts(renewed.token, "/api/auth", "/admin/session"));
+  assert.equal(accepts(renewed.token, "/api/auth", "/admin/session/activity", "POST"), false);
   assert.equal(accepts(renewed.token, "/api/auth", "/users"), false);
   assert.equal(accepts(renewed.token, "/api/payment", "/"), false);
   const expired = issueCrmSession("caller", "staff@example.invalid", 2, now - 3600, now - 1800);
@@ -151,4 +153,43 @@ test("CRM activity renews only the CRM session and keeps the original attendance
   const general = jwt.sign({ kind: "admin", separateCrmSession: true }, process.env.JWT_SECRET, { expiresIn: "2h" });
   assert.equal(accepts(general, "/api/crm", "/overview"), false);
   assert.ok(accepts(general, "/api/operations", "/overview"));
+});
+
+test("trusted administrator activity renews the authorized scopes while preserving the login and version", async t => {
+  fixture();
+  const attendance = require("../services/crmAttendance.service");
+  const { permissionForRequest } = require("../services/adminPolicy");
+  const auth = require("../middleware/authMiddleware");
+  const { issueAdminSession } = require("../services/crmSession");
+  const current = Math.floor(Date.now() / 1000);
+  const user = { id: "111111111111111111111111", email: "caller@example.invalid", isAdmin: true, adminRole: "manager", permissions: ["crm"] };
+  const issued = issueAdminSession(user.id, user.email, 4, current - 7110, current - 7110, true);
+  const renewedAt = [];
+  t.mock.method(attendance, "extendExpiry", async (id, version, deadline) => renewedAt.push([id, version, +deadline]));
+  const controller = createController({ now: () => new Date(current * 1000) });
+  assert.equal(permissionForRequest({ originalUrl: "/api/auth/admin/session/activity", method: "POST" }), "session");
+  const request = { headers: { authorization: "Bearer " + issued.token }, baseUrl: "/api/auth", path: "/admin/session/activity", method: "POST",
+    principal: user, body: { idleSeconds: 12 } };
+  auth(request, response(), () => {});
+  const active = response();
+  await controller.renewSession(request, active, error => { throw error; });
+  const admin = jwt.verify(active.data.token, process.env.JWT_SECRET, { audience: "bdfx-admin", clockTimestamp: current + 2 * 3600 - 13 });
+  const crm = jwt.verify(active.data.crmSession.token, process.env.JWT_SECRET, { audience: "bdfx-crm", clockTimestamp: current });
+  assert.equal(admin.iat, current - 7110);
+  assert.equal(admin.version, 4);
+  assert.equal(admin.exp, current + 7200 - 12);
+  assert.equal(crm.iat, admin.iat);
+  assert.equal(crm.exp, current + 1800 - 12);
+  assert.deepEqual(renewedAt, [[user.id, 4, crm.exp * 1000]]);
+
+  const invalid = response();
+  await controller.renewSession({ ...request, body: { idleSeconds: 1800 } }, invalid, error => { throw error; });
+  assert.equal(invalid.code, 400);
+  const crmOnly = response();
+  await controller.renewSession({ ...request, user: crm }, crmOnly, error => { throw error; });
+  assert.equal(crmOnly.code, 401);
+  const supportOnly = response();
+  await controller.renewSession({ ...request, principal: { ...user, permissions: ["support"] } }, supportOnly, error => { throw error; });
+  assert.equal(supportOnly.data.crmSession, undefined);
+  assert.equal(jwt.decode(supportOnly.data.token).separateCrmSession, undefined);
 });
