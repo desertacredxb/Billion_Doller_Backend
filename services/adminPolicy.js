@@ -29,6 +29,7 @@ function roleFor(admin) {
 }
 function permissionForRequest(req) {
   const path = String(req.originalUrl || "").split("?")[0].replace(/\/+$/, "");
+  if (req.method === "POST" && path === "/api/crm/session/activity") return "session";
   if (path === "/api/auth/admin/session" || path === "/api/operations/overview") return "session";
   if (["GET", "HEAD"].includes(req.method) && (path === "/api/mt5/balance-directory" ||
       /^\/api\/mt5\/clients\/[a-f\d]{24}\/balances(?:\/[1-9]\d{3,11})?$/i.test(path))) return "client_balances";

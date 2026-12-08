@@ -103,6 +103,18 @@ router.post("/import/outcomes", access.owner, run(async (req, res) => {
   req.auditDetails = { imported: summary.imported, duplicate: summary.duplicates, rejected: summary.rejected.length };
   res.json(summary);
 }));
+router.post("/session/activity", run(async (req, res) => {
+  const { audience, issueCrmSession } = require("../services/crmSession");
+  if (req.user.aud !== audience) return res.sendStatus(401);
+  // A batched activity signal may only shorten the renewal, never extend it beyond 30 minutes.
+  const idle = req.body?.idleSeconds ?? 0;
+  if (!Number.isInteger(idle) || idle < 0 || idle >= 1800) return res.sendStatus(400);
+  const session = issueCrmSession(req.principal.id, req.principal.email, req.user.version, req.user.iat, Math.floor(Date.now() / 1000) - idle);
+  if (req.principal.adminRole === "manager" && req.principal.permissions.includes("crm")) {
+    await require("../services/crmAttendance.service").extendExpiry(req.principal.id, req.user.version, new Date(session.expiresAt * 1000));
+  }
+  res.set("Cache-Control", "no-store").json(session);
+}));
 router.post("/attendance/session", run(async (req, res) => {
   if (req.principal.adminRole !== "manager" || !req.principal.permissions?.includes("crm")) throw new crm.CrmError(403, "CRM agent access required.");
   await require("../services/crmAttendance.service").checkIn(req.principal.id, req.user.version, new Date(req.user.iat * 1000), new Date(req.user.exp * 1000));
