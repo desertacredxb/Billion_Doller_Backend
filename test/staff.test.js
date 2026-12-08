@@ -47,7 +47,7 @@ test("only an owner can manage staff, and new manager input cannot assign owner 
 test("manager creation records the inviting owner and returns no password or code", async () => {
   let saved;
   const controller = createController({ admins: { exists: async () => null, create: async value => { saved = { _id: managerId, ...value }; return saved; } } });
-  const req = { principal: { id: ownerId }, body: { fullName: "Support Manager", email: "manager@example.invalid", permissions: ["support"] } }, res = response();
+  const req = { principal: { id: ownerId, adminRole: "owner" }, body: { fullName: "Support Manager", email: "manager@example.invalid", permissions: ["support"] } }, res = response();
   await controller.create(req, res, error => { throw error; });
   assert.equal(res.code, 201); assert.equal(saved.invitedBy, ownerId); assert.equal(saved.role, "manager");
   assert.equal(res.data.data.setupComplete, false); assert.equal(res.data.data.passwordHash, undefined);
@@ -56,8 +56,8 @@ test("manager creation records the inviting owner and returns no password or cod
 
 test("changing manager access clears pending challenges and invalidates existing sessions", async () => {
   let update;
-  const controller = createController({ admins: { findById: () => ({ lean: async () => manager() }), findOneAndUpdate: (_filter, value) => { update = value; return { select: async () => ({ ...manager(), enabled: false }) }; } } });
-  const res = response(); await controller.update({ principal: { id: ownerId }, params: { id: managerId }, body: { enabled: false } }, res, error => { throw error; });
+  const controller = createController({ admins: { findOne: () => ({ lean: async () => manager() }), findOneAndUpdate: (_filter, value) => { update = value; return { select: async () => ({ ...manager(), enabled: false }) }; } } });
+  const res = response(); await controller.update({ principal: { id: ownerId, adminRole: "owner" }, params: { id: managerId }, body: { enabled: false } }, res, error => { throw error; });
   assert.equal(res.code, 200); assert.equal(update.$inc.authVersion, 1); assert.equal(update.$unset.otpHash, 1);
   assert.equal(res.data.data.enabled, false);
 });
@@ -73,7 +73,7 @@ test("configured bootstrap managers get separate identities without passwords or
   await run();
   assert.equal(state.row.email, "manager@example.invalid");
   assert.equal(state.row.invitedBy, ownerId);
-  assert.deepEqual(state.row.permissions, PERMISSIONS.filter(permission => !["website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view", "crm_assign", "ib_approval", "crm_lead_data", "crm_data_bank"].includes(permission)));
+  assert.deepEqual(state.row.permissions, PERMISSIONS.filter(permission => !["website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view", "crm_assign", "ib_approval", "crm_lead_data", "crm_data_bank", "crm_staff"].includes(permission)));
   assert.equal(state.entries[0].details.permissions.includes("website_analytics"), false);
   assert.equal(state.row.passwordHash, undefined); assert.equal(state.entries.length, 1);
   state.row.enabled = false; await run();
@@ -169,4 +169,66 @@ test("team data access lets a designated CRM caller import leads and distribute 
   const res = response();
   route("/import/outcomes")({ principal: caller }, res, () => assert.fail("caller could change another agent's call history"));
   assert.equal(res.code, 403);
+});
+
+test("CRM IT management is explicitly granted and limited to CRM agents and their lines", async () => {
+  const access = accessFor({ ...manager(), permissions: ["crm_staff"] });
+  const actor = { id: managerId, isAdmin: true, adminRole: "manager", permissions: ["crm_staff"] };
+  const id = "333333333333333333333333";
+  for (const [method, path] of [["GET", "/api/staff"], ["POST", "/api/staff"], ["PATCH", "/api/staff/" + id], ["PATCH", "/api/crm/team/" + id + "/9ance"]]) {
+    const req = managerRequest(path, { method });
+    let allowed = false;
+    await access.principal(req, response(), () => access.crmStaff(req, response(), () => { allowed = true; }));
+    assert.equal(allowed, true, path);
+    const res = response();
+    await accessFor({ ...manager(), permissions: ["crm", "crm_team"] }).principal(managerRequest(path, { method }), res, () => assert.fail("ordinary caller reached staff operations"));
+    assert.equal(res.code, 403);
+  }
+  for (const path of ["/api/operations/audit", "/api/payment/approve/test", "/api/crm/team/" + id + "/ib-wallet"]) {
+    const res = response();
+    await access.principal(managerRequest(path), res, () => assert.fail("IT manager reached " + path));
+    assert.equal(res.code, 403);
+  }
+  const admins = { exists: async () => false, create: async row => ({ _id: id, ...row }) };
+  const controller = createController({ admins });
+  for (const permissions of [["finance"], ["crm", "crm_staff"], ["crm"]]) {
+    const res = response();
+    await controller.create({ principal: actor, body: { fullName: "Test Agent", email: "agent@example.invalid", permissions } }, res, assert.fail);
+    assert.equal(res.code, permissions.includes("crm") && permissions.length === 1 ? 201 : 403);
+  }
+  const rejected = response();
+  await controller.update({ principal: actor, params: { id }, body: { permissions: ["finance"] } }, rejected, assert.fail);
+  assert.equal(rejected.code, 403);
+  let readFilter;
+  admins.findOne = filter => { readFilter = filter; return { lean: async () => ({ ...manager(), _id: id, permissions: ["crm"] }) }; };
+  admins.findOneAndUpdate = filter => {
+    assert.deepEqual(filter.$and, readFilter.$and);
+    assert.deepEqual(filter.$and[1].permissions, ["crm"]);
+    assert.deepEqual(filter.$and[0]._id, { $ne: managerId });
+    assert.equal(filter._id, id);
+    return { select: async () => null };
+  };
+  const changed = response();
+  await controller.update({ principal: actor, params: { id }, body: { enabled: false } }, changed, assert.fail);
+  assert.equal(changed.code, 404);
+});
+
+test("delegated directory and 9ance writes exclude owners, self and fellow IT managers", async () => {
+  const { delegatedCallerFilter } = require("../services/adminPolicy");
+  const { setAgent } = require("../services/crmIndiaVoice.service");
+  const actor = { id: managerId, adminRole: "manager" };
+  const scope = delegatedCallerFilter(actor);
+  assert.deepEqual(scope.permissions, { $all: ["crm"], $nin: ["crm_staff"] });
+  assert.ok(scope.email.$nin.includes("owner@example.invalid"));
+  assert.equal(scope._id.$ne, managerId);
+  const controller = createController({ admins: {
+    find(filter) { assert.deepEqual(filter, scope); return { select() { return this; }, sort() { return this; }, skip() { return this; }, limit() { return this; }, lean: async () => [] }; },
+    countDocuments: async filter => { assert.deepEqual(filter, scope); return 0; },
+  } });
+  const res = response();
+  await controller.list({ principal: actor, query: {} }, res, assert.fail);
+  assert.deepEqual(res.data.permissions, ["crm"]);
+  await assert.rejects(setAgent(ownerId, { deskphone: "", agentNumber: "" }, { actor, staff: {
+    updateOne: async filter => { assert.deepEqual(filter.$and, [scope]); assert.equal(filter.enabled, true); return { matchedCount: 0 }; },
+  } }), { status: 404 });
 });

@@ -167,8 +167,8 @@ router.patch("/team/:id/ib-wallet", access.owner, run(async (req, res) => {
   req.auditDetails = { agent: req.params.id, enabled: req.body.enabled };
   res.json({ saved: true });
 }));
-router.patch("/team/:id/9ance", access.owner, run(async (req, res) => {
-  await indiaVoice.setAgent(req.params.id, req.body);
+router.patch("/team/:id/9ance", access.crmStaff, run(async (req, res) => {
+  await indiaVoice.setAgent(req.params.id, req.body, { actor: req.principal });
   req.auditEvent = "crm:9ance-agent-mapped";
   req.auditDetails = { agent: req.params.id };
   res.json({ saved: true });

@@ -15,10 +15,10 @@ const query = value => ({ select() { return this; }, lean: async () => value });
 test("9ance mapping replaces a retired ID and still rejects duplicate lines", async () => {
   const model = { collection: { createIndex: async () => {} },
     updateOne: async (filter, update) => { assert.equal(filter.crmHashmiAgentId, undefined); assert.equal(update.$unset.crmHashmiAgentId, ""); return { matchedCount: 1 }; } };
-  await indiaVoice.setAgent(id, { deskphone: "*12345", agentNumber: staff.crmIndiaVoiceAgentNumber }, model);
+  await indiaVoice.setAgent(id, { deskphone: "*12345", agentNumber: staff.crmIndiaVoiceAgentNumber }, { staff: model });
   model.updateOne = async () => { throw Object.assign(new Error(), { code: 11000 }); };
-  await assert.rejects(indiaVoice.setAgent(id, { deskphone: "*12345", agentNumber: staff.crmIndiaVoiceAgentNumber }, model), { status: 409 });
-  await assert.rejects(indiaVoice.setAgent(id, { deskphone: "xyz", agentNumber: "" }, model), { status: 400 });
+  await assert.rejects(indiaVoice.setAgent(id, { deskphone: "*12345", agentNumber: staff.crmIndiaVoiceAgentNumber }, { staff: model }), { status: 409 });
+  await assert.rejects(indiaVoice.setAgent(id, { deskphone: "xyz", agentNumber: "" }, { staff: model }), { status: 400 });
 });
 
 test("IndiaVoice uses Basic auth, an assigned deskphone and the selected client only; an unknown body is not accepted", async () => {

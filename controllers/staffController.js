@@ -1,5 +1,5 @@
 const AdminAccount = require("../models/AdminAccount");
-const { ownerEmails, roleFor, normalizeEmail, PERMISSIONS } = require("../services/adminPolicy");
+const { delegatedCallerFilter, ownerEmails, roleFor, normalizeEmail, PERMISSIONS } = require("../services/adminPolicy");
 
 function validateManager(body, partial = false) {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("Enter the manager details.");
@@ -33,15 +33,25 @@ function createController({ admins = AdminAccount, now = () => new Date() } = {}
     async list(req, res, next) {
       try {
         const page = Math.max(1, Math.min(10000, parseInt(req.query.page, 10) || 1)), limit = 50;
-        const filter = { $or: [{ email: { $in: ownerEmails() } }, { role: "manager", invitedBy: { $ne: null } }] };
+        const delegated = req.principal.adminRole !== "owner";
+        const filter = delegated ? delegatedCallerFilter(req.principal) : { $or: [{ email: { $in: ownerEmails() } }, { role: "manager", invitedBy: { $ne: null } }] };
         const [rows, total] = await Promise.all([admins.find(filter).select("+passwordHash").sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(), admins.countDocuments(filter)]);
-        res.json({ data: rows.map(serialize), permissions: PERMISSIONS, page, pages: Math.ceil(total / limit), total });
+        const data = rows.map(row => {
+          if (!delegated) return serialize(row);
+          return { ...serialize(row), permissions: ["crm"], canEditAccount: row.permissions.length === 1,
+            indiaVoiceDeskphone: row.crmIndiaVoiceDeskphone || "", indiaVoiceExtension: row.crmIndiaVoiceExtension || "",
+            indiaVoiceSipUser: row.crmIndiaVoiceSipUser || "", indiaVoiceAgentNumber: row.crmIndiaVoiceAgentNumber || "" };
+        });
+        res.set("Cache-Control", "no-store").json({ data, permissions: delegated ? ["crm"] : PERMISSIONS, page, pages: Math.ceil(total / limit), total });
       } catch (error) { next(error); }
     },
     async create(req, res, next) {
       try {
         let value;
         try { value = validateManager(req.body); } catch (error) { return res.status(400).json({ message: error.message }); }
+        if (req.principal.adminRole !== "owner" && (value.permissions.length !== 1 || value.permissions[0] !== "crm")) {
+          return res.status(403).json({ message: "You can create CRM agent accounts only." });
+        }
         if (await admins.exists({ email: value.email })) return res.status(409).json({ message: "An administrator with this email already exists. Update their access instead." });
         const data = await admins.create({ ...value, enabled: true, role: "manager", invitedBy: req.principal.id });
         req.auditEvent = "staff.created";
@@ -56,7 +66,15 @@ function createController({ admins = AdminAccount, now = () => new Date() } = {}
     async update(req, res, next) {
       try {
         if (!/^[a-f\d]{24}$/i.test(req.params.id || "")) return res.status(404).json({ message: "Manager not found." });
-        const existing = await admins.findById(req.params.id).lean();
+        const delegated = req.principal.adminRole !== "owner";
+        const target = { _id: req.params.id, role: "manager" };
+        if (delegated) {
+          if (!req.body || Object.keys(req.body).some(key => !["enabled", "fullName"].includes(key))) {
+            return res.status(403).json({ message: "Only the CRM agent's name and status can be changed." });
+          }
+          target.$and = [delegatedCallerFilter(req.principal), { permissions: ["crm"] }];
+        }
+        const existing = await admins.findOne(target).lean();
         if (!existing || existing.role !== "manager" || !existing.invitedBy) return res.status(404).json({ message: "Manager not found." });
         if (ownerEmails().includes(normalizeEmail(existing.email)) || String(existing._id) === req.principal.id) return res.status(400).json({ message: "Owner access cannot be changed from the manager list." });
         let value;
@@ -65,7 +83,7 @@ function createController({ admins = AdminAccount, now = () => new Date() } = {}
         const update = { $set: value, $inc: { authVersion: 1 }, $unset: { challengeId: 1, otpHash: 1, otpExpiresAt: 1, resetPassword: 1 } };
         if (value.enabled === false) update.$set.disabledAt = now();
         else if (value.enabled === true) update.$unset.disabledAt = 1;
-        const data = await admins.findOneAndUpdate({ _id: existing._id, role: "manager", email: existing.email }, update, { new: true, runValidators: true }).select("+passwordHash");
+        const data = await admins.findOneAndUpdate({ ...target, email: existing.email }, update, { new: true, runValidators: true }).select("+passwordHash");
         if (!data) return res.status(404).json({ message: "Manager not found." });
         if (existing.permissions?.includes("crm")) {
           const cut = now();

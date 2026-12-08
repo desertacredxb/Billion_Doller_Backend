@@ -51,6 +51,11 @@ function createAccessControl({ users = User, accounts = Account, tickets = Ticke
 
   const admin = (req, res, next) => req.principal?.isAdmin ? next() : deny(res);
   const owner = (req, res, next) => req.principal?.isAdmin && req.principal.adminRole === "owner" ? next() : deny(res);
+  const crmStaff = (req, res, next) => {
+    const actor = req.principal;
+    return actor?.isAdmin && (actor.adminRole === "owner" ||
+      (actor.adminRole === "manager" && actor.permissions.includes("crm_staff"))) ? next() : deny(res);
+  };
   const emailOwner = (source = "params", key = "email") => (req, res, next) => {
     if (req.principal?.isAdmin) return next();
     const email = req[source]?.[key];
@@ -92,7 +97,7 @@ function createAccessControl({ users = User, accounts = Account, tickets = Ticke
       next();
     } catch (error) { next(error); }
   };
-  return { principal, admin, owner, emailOwner, accountOwner, ticketOwner, dealOwner };
+  return { principal, admin, owner, crmStaff, emailOwner, accountOwner, ticketOwner, dealOwner };
 }
 
 module.exports = { ...createAccessControl(), createAccessControl, adminEmails, normalizeEmail };

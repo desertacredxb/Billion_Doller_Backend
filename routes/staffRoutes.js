@@ -3,7 +3,7 @@ const auth = require("../middleware/authMiddleware");
 const access = require("../middleware/accessControl");
 const controller = require("../controllers/staffController").createController();
 const router = express.Router();
-router.use(auth, access.principal, access.owner);
+router.use(auth, access.principal, access.crmStaff);
 router.get("/", controller.list);
 router.post("/", controller.create);
 router.patch("/:id", controller.update);
