@@ -239,26 +239,27 @@ test("calling period totals cross Dubai month boundaries and an agent sees their
     else process.env.BDFX_N8N_BUSINESS_REPORT_TOKEN = oldToken;
   });
   t.mock.method(global, "fetch", async url => {
-    assert.equal(url.searchParams.get("until"), "2026-12-20");
+    const from = url.searchParams.get("from");
+    assert.equal(url.searchParams.get("until"), from === "2026-12-01" ? "2026-12-31" : "2026-12-20");
     return { ok: true, json: async () => ({
-      from: "2026-11-21", through: "2026-12-07", until: "2026-12-20",
+      from, through: "2026-12-07", until: url.searchParams.get("until"),
       employees: [{ crmId: me, emails: [], scheduledDays: 23.5, scheduledToDate: 15, workdays: { "2026-12-07": 0.5 } }],
     }) };
   });
   t.mock.method(Call, "aggregate", async pipeline => {
     const { $match } = pipeline[0];
+    const range = $match.$or[0].customerAnsweredAt;
     assert.deepEqual(pipeline.find(stage => stage.$project).$project.agent.$switch.branches,
       [{ case: { $eq: ["$agent", previous] }, then: me }]);
-    assert.deepEqual($match.$or[0].customerAnsweredAt, {
-      $gte: new Date("2026-11-20T20:00:00Z"), $lt: new Date("2026-12-07T20:00:00Z"),
-    });
+    assert.ok(["2026-11-20T20:00:00.000Z", "2026-11-30T20:00:00.000Z"].includes(range.$gte.toISOString()));
+    assert.equal(range.$lt.toISOString(), "2026-12-07T20:00:00.000Z");
     assert.equal($match.agent, undefined);
     const groups = [
       { _id: { agent: me, day: "2026-11-21" }, unique: 7, repeats: 2, unresolved: 1 },
       { _id: { agent: me, day: "2026-12-01" }, unique: 4, repeats: 1, unresolved: 0 },
     ];
     groups.push({ _id: { agent: colleague, day: "2026-12-07" }, unique: 2, repeats: 1, unresolved: 0 });
-    return groups;
+    return groups.filter(row => new Date(row._id.day + "T00:00:00+04:00") >= range.$gte);
   });
   t.mock.method(Staff, "find", filter => {
     if (filter.email?.$in) return { select() { return this; }, lean: async () =>
@@ -284,4 +285,9 @@ test("calling period totals cross Dubai month boundaries and an agent sees their
     if (team) { assert.equal(rows[1].connected, 3); assert.equal(rows[1].pending, null); }
     await assert.rejects(callingPeriod(principal, "2026-12-07", "2026-12-01"), { status: 400 });
   }
+  const calendar = await callingPeriod({ adminRole: "manager", id: me, permissions: ["crm"] }, undefined, "2026-12-07", "calendar");
+  assert.equal(calendar.from, "2026-12-01");
+  assert.equal(calendar.until, "2026-12-31");
+  assert.equal(calendar.rows[0].unique, 4);
+  assert.equal(calendar.rows[0].pending, 2111);
 });
