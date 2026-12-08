@@ -7,6 +7,14 @@ const schema = new mongoose.Schema({
   role: { type: String, enum: ["owner", "manager"], default: "manager" },
   enabled: { type: Boolean, default: true },
   permissions: [{ type: String, enum: PERMISSIONS }],
+  crmTargets: {
+    dailyCalls: { type: Number, min: 1 },
+    joiningDate: String,
+    sales: {
+      metric: { type: String, enum: ["ftd", "usd"] },
+      monthlyTarget: { type: Number, min: 1 },
+    },
+  },
   crmIbId: { type: mongoose.Schema.Types.ObjectId, ref: "IB", unique: true, sparse: true },
   crmIbWallet: { type: mongoose.Schema.Types.ObjectId, ref: "IB" },
   crmIndiaVoiceExtension: { type: String, maxlength: 17 },

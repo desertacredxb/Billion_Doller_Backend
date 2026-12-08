@@ -6,6 +6,7 @@ const Order = require("../models/Order");
 const { MIN_DEPOSIT_USD } = require("../config/depositLimits");
 const { CrmError, dubaiDay, staffFilter } = require("./crm.service");
 const { ownerEmails } = require("./adminPolicy");
+const { callingStaff, readCallingRoster } = require("./crmTargetRoster");
 const { resolveLinks } = require("./crmIbClients.service");
 const { liveClients } = require("./businessFinance.service");
 
@@ -50,7 +51,7 @@ function salesTarget(entry, month) {
   const joined = entry.joiningDate ? dubaiDay(entry.joiningDate).start : month.start;
   const from = new Date(Math.max(+month.start, +joined));
   const days = Math.max(0, (month.next - from) / DAY_MS);
-  return { from, eligibleDays: days, target: Math.round(entry.monthlyTarget * days / month.days) };
+  return { from, eligibleDays: days, target: entry.metric ? Math.round(entry.monthlyTarget * days / month.days) : null };
 }
 
 function matchPlans(entries, accounts) {
@@ -138,27 +139,43 @@ async function depositTotals(orders, accounts, rules, minDepositCents) {
 
 async function reportFor(day, plan) {
   const month = monthRange(day.day);
-  const agents = await Staff.find({ ...staffFilter, archivedAt: null, email: { $nin: ownerEmails() } })
-    .select("_id fullName email crmIbId").maxTimeMS(timeout).lean();
-  const { matched, unresolved } = matchPlans(plan.staff, agents);
-  const rules = new Map(matched.map(row => [row.id, salesTarget(row.entry, month)]));
-  const accounts = matched.length ? await clientAccounts(matched, agents) : new Map();
+  const directory = await Staff.find({ ...staffFilter, archivedAt: null, email: { $nin: ownerEmails() } })
+    .select("_id fullName email permissions crmIbId crmTargets").maxTimeMS(timeout).lean();
+  const agents = callingStaff(directory, readCallingRoster(), day.day);
+  const { matched, unresolved } = matchPlans(plan.staff, directory);
+  const legacy = new Map(matched.map(row => [row.id, row.entry]));
+  const people = agents.map(account => {
+    const id = String(account._id);
+    const previous = legacy.get(id);
+    const sales = account.crmTargets?.sales?.metric ? account.crmTargets.sales : previous;
+    return { id, entry: {
+      name: previous?.name || account.fullName || "CRM agent",
+      joiningDate: account.crmTargets?.joiningDate ?? previous?.joiningDate ?? null,
+      metric: sales?.metric ?? null,
+      monthlyTarget: sales?.monthlyTarget ?? null,
+    } };
+  });
+  const rules = new Map(people.map(row => [row.id, salesTarget(row.entry, month)]));
+  const accounts = people.length ? await clientAccounts(people, agents) : new Map();
   // The successful portal ledger is ordered over the client's entire history,
   // including after a client has opened more than one live trading account.
   const orders = accounts.size ? Order.find({
     status: "SUCCESS", settlementAttempt: null, accountNo: { $in: [...accounts.keys()] }, updatedAt: { $lt: day.end },
   }).select("accountNo account creditedAmount updatedAt").sort({ updatedAt: 1, _id: 1 }).maxTimeMS(timeout).lean().cursor() : [];
   const totals = await depositTotals(orders, accounts, rules, plan.minDepositCents);
-  const rows = matched.map(({ id, entry }) => {
+  const rows = people.map(({ id, entry }) => {
     const { eligibleDays, target } = rules.get(id);
     const deposits = totals.get(id);
-    const achievement = entry.metric === "ftd" ? deposits.ftds : deposits.cents;
-    const incomplete = entry.metric === "ftd" ? deposits.ftdUnpriced > 0 : deposits.unpriced > 0;
+    const achievement = entry.metric === "ftd" ? deposits.ftds : entry.metric === "usd" ? deposits.cents : null;
+    const depositsIncomplete = deposits.unpriced > 0;
+    const ftdsIncomplete = deposits.ftdUnpriced > 0;
+    const incomplete = entry.metric === "ftd" ? ftdsIncomplete : entry.metric === "usd" && depositsIncomplete;
     const extraFtds = entry.metric === "ftd" ? Math.max(0, deposits.ftds - target) : null;
     return {
       id, name: entry.name, joiningDate: entry.joiningDate, eligibleDays, daysInMonth: month.days,
       metric: entry.metric, baseTarget: entry.monthlyTarget, target, achieved: achievement,
-      short: incomplete ? null : Math.max(0, target - achievement), incomplete, extraFtds,
+      depositCents: deposits.cents, qualifyingFtds: deposits.ftds, depositsIncomplete, ftdsIncomplete,
+      short: incomplete || target === null ? null : Math.max(0, target - achievement), incomplete, extraFtds,
       incentiveCents: extraFtds === null || incomplete ? null : extraFtds * plan.incentiveCents,
     };
   });
@@ -189,4 +206,4 @@ async function salesTargets(principal, requestedDay) {
     ...(owner ? { unresolved: report.unresolved } : {}) };
 }
 
-module.exports = { salesTargets, readPlan, monthRange, salesTarget, matchPlans, depositTotals };
+module.exports = { salesTargets, readPlan, monthRange, salesTarget, matchPlans, depositTotals, clearSalesReports: () => cache.clear() };

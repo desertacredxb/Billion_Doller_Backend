@@ -71,7 +71,11 @@ test("qualifying first settled deposits drive prorated shortfalls and incentives
   orders.unshift({ accountNo: "31100", account: id(240), creditedAmount: 50, updatedAt: new Date("2026-11-30T10:00:00Z") });
   orders.push({ accountNo: "31001", account: accounts[1]._id, creditedAmount: 100, updatedAt: new Date("2026-12-08T08:00:00Z") });
 
-  t.mock.method(Staff, "find", () => query([caller, other]));
+  const newCaller = { _id: id(5), fullName: "New Caller", email: "new@example.test",
+    crmTargets: { dailyCalls: 75, joiningDate: "2026-12-08", sales: { metric: "ftd", monthlyTarget: 12 } } };
+  const waitingCaller = { _id: id(6), fullName: "Waiting Caller", email: "waiting@example.test" };
+  const itManager = { _id: id(7), fullName: "IT manager", email: "it@example.test", permissions: ["crm", "crm_staff"] };
+  t.mock.method(Staff, "find", () => query([caller, other, newCaller, waitingCaller, itManager]));
   t.mock.method(Broker, "find", () => query([referral]));
   t.mock.method(User, "find", () => query(clients));
   t.mock.method(Account, "find", () => query(accounts));
@@ -83,12 +87,16 @@ test("qualifying first settled deposits drive prorated shortfalls and incentives
   });
 
   const owner = await salesTargets({ adminRole: "owner", id: id(10) }, "2026-12-08");
-  assert.equal(owner.rows.length, 2);
+  assert.equal(owner.rows.length, 4);
   assert.deepEqual(owner.unresolved, []);
+  assert.deepEqual(owner.rows.find(row => row.name === "New Caller").target, 9);
+  assert.deepEqual(owner.rows.find(row => row.name === "Waiting Caller").target, null);
   const own = await salesTargets({ adminRole: "manager", id: caller._id }, "2026-12-08");
   assert.deepEqual(own.rows.map(row => row.name), [caller.fullName]);
   assert.equal(own.rows[0].target, 20);
   assert.equal(own.rows[0].achieved, 23);
+  assert.equal(own.rows[0].qualifyingFtds, 23);
+  assert.equal(own.rows[0].depositCents, 135499);
   assert.equal(own.rows[0].short, 0);
   assert.equal(own.rows[0].extraFtds, 3);
   assert.equal(own.rows[0].incentiveCents, 1500);
@@ -96,6 +104,8 @@ test("qualifying first settled deposits drive prorated shortfalls and incentives
 
   const otherReport = await salesTargets({ adminRole: "manager", id: other._id }, "2026-12-08");
   assert.equal(otherReport.rows[0].achieved, 5000);
+  assert.equal(otherReport.rows[0].qualifyingFtds, 1);
+  assert.equal(otherReport.rows[0].depositCents, 5000);
   assert.equal(otherReport.rows[0].short, 2_495_000);
   assert.equal(otherReport.rows[0].incentiveCents, null);
   assert.deepEqual((await salesTargets({ adminRole: "manager", id: id(80) }, "2026-12-08")).rows, []);

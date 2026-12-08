@@ -1,5 +1,8 @@
 const AdminAccount = require("../models/AdminAccount");
 const { delegatedCallerFilter, ownerEmails, roleFor, normalizeEmail, PERMISSIONS } = require("../services/adminPolicy");
+const { dubaiDay } = require("../services/crm.service");
+const { clearCallingReports } = require("../services/crmCallingPeriod.service");
+const { clearSalesReports } = require("../services/crmSalesTargets.service");
 
 function validateManager(body, partial = false) {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("Enter the manager details.");
@@ -25,8 +28,25 @@ function validateManager(body, partial = false) {
   return value;
 }
 
+function validateCrmTargets(targets, permissions) {
+  if (!targets || typeof targets !== "object" || Array.isArray(targets)) throw new Error("Enter the CRM agent's targets.");
+  if (!permissions.includes("crm") || permissions.includes("crm_staff")) throw new Error("Set targets on calling agent accounts.");
+  const { dailyCalls, joiningDate, sales } = targets;
+  if (!Number.isSafeInteger(dailyCalls * 31) || !Number.isInteger(dailyCalls) || dailyCalls < 1) throw new Error("Enter a positive whole-number daily calling target.");
+  if (joiningDate !== null && (typeof joiningDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(joiningDate))) throw new Error("Enter a valid joining date.");
+  const result = { dailyCalls, joiningDate: joiningDate ? dubaiDay(joiningDate).day : null };
+  if (sales !== null && sales !== undefined) {
+    if (!result.joiningDate) throw new Error("Enter the joining date for a prorated monthly sales target.");
+    if (!["ftd", "usd"].includes(sales.metric) || !Number.isSafeInteger(sales.monthlyTarget * 31) ||
+        !Number.isInteger(sales.monthlyTarget) || sales.monthlyTarget < 1) throw new Error("Enter a positive monthly sales target.");
+    result.sales = { metric: sales.metric, monthlyTarget: sales.monthlyTarget };
+  }
+  return result;
+}
+
 const serialize = admin => ({ id: String(admin._id), email: admin.email, fullName: admin.fullName || (roleFor(admin) === "owner" ? "BDFX Owner" : "Manager"), role: roleFor(admin) || admin.role,
-  enabled: admin.enabled !== false, permissions: roleFor(admin) === "owner" ? PERMISSIONS : admin.permissions || [], setupComplete: !!admin.passwordHash, lastLoginAt: admin.lastLoginAt || null, createdAt: admin.createdAt });
+  enabled: admin.enabled !== false, permissions: roleFor(admin) === "owner" ? PERMISSIONS : admin.permissions || [], setupComplete: !!admin.passwordHash, lastLoginAt: admin.lastLoginAt || null, createdAt: admin.createdAt,
+  ...(admin.crmTargets?.dailyCalls && { crmTargets: admin.crmTargets }) });
 
 function createController({ admins = AdminAccount, now = () => new Date() } = {}) {
   return {
@@ -49,15 +69,20 @@ function createController({ admins = AdminAccount, now = () => new Date() } = {}
     async create(req, res, next) {
       try {
         let value;
-        try { value = validateManager(req.body); } catch (error) { return res.status(400).json({ message: error.message }); }
+        try {
+          value = validateManager(req.body);
+          if (Object.hasOwn(req.body, "crmTargets")) value.crmTargets = validateCrmTargets(req.body.crmTargets, value.permissions);
+        } catch (error) { return res.status(400).json({ message: error.message }); }
         if (req.principal.adminRole !== "owner" && (value.permissions.length !== 1 || value.permissions[0] !== "crm")) {
           return res.status(403).json({ message: "You can create CRM agent accounts only." });
         }
         if (await admins.exists({ email: value.email })) return res.status(409).json({ message: "An administrator with this email already exists. Update their access instead." });
         const data = await admins.create({ ...value, enabled: true, role: "manager", invitedBy: req.principal.id });
+        clearCallingReports();
+        clearSalesReports();
         req.auditEvent = "staff.created";
         req.auditTargetId = String(data._id);
-        req.auditDetails = { changedFields: ["email", "fullName", "permissions", "enabled"], permissions: data.permissions, enabled: true };
+        req.auditDetails = { changedFields: ["email", "fullName", "permissions", "enabled", ...(value.crmTargets ? ["crmTargets"] : [])], permissions: data.permissions, enabled: true };
         res.status(201).json({ data: serialize(data), message: "Manager added. They can open Administrator sign in, verify their own email and set their password. No email has been sent yet." });
       } catch (error) {
         if (error.code === 11000) return res.status(409).json({ message: "This administrator email already exists." });
@@ -85,6 +110,8 @@ function createController({ admins = AdminAccount, now = () => new Date() } = {}
           const changed = await admins.findOneAndUpdate({ ...target, email: existing.email, enabled: false, archivedAt: archive ? null : { $type: "date" } },
             archive ? { $set: { archivedAt: now() } } : { $unset: { archivedAt: 1 } }, { new: true });
           if (!changed) return res.status(409).json({ message: "Refresh the account list. Only disabled accounts can be archived or restored." });
+          clearCallingReports();
+          clearSalesReports();
           req.auditEvent = archive ? "staff.archived" : "staff.restored";
           req.auditTargetId = String(changed._id);
           return res.json({ message: archive ? "Staff account archived." : "Staff account restored with login disabled." });
@@ -97,6 +124,8 @@ function createController({ admins = AdminAccount, now = () => new Date() } = {}
         else if (value.enabled === true) update.$unset.disabledAt = 1;
         const data = await admins.findOneAndUpdate({ ...target, email: existing.email, archivedAt: null }, update, { new: true, runValidators: true }).select("+passwordHash");
         if (!data) return res.status(404).json({ message: "Manager not found." });
+        clearCallingReports();
+        clearSalesReports();
         if (existing.permissions?.includes("crm")) {
           const cut = now();
           await require("../models/CrmShift").updateMany({ agent: data._id, version: { $lt: data.authVersion }, end: { $gt: cut } }, { $set: { end: cut, reason: "revoked" } });
