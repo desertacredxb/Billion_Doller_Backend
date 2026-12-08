@@ -18,7 +18,7 @@ function canApprovePortal(principal) {
 }
 const ownerEmails = () => String(process.env.ADMIN_OWNER_EMAILS || process.env.ADMIN_EMAILS || "").split(",").map(normalizeEmail).filter(Boolean);
 function delegatedCallerFilter(actor) {
-  return { role: "manager", invitedBy: { $ne: null }, email: { $nin: ownerEmails() },
+  return { role: "manager", invitedBy: { $ne: null }, archivedAt: null, email: { $nin: ownerEmails() },
     _id: { $ne: actor.id }, permissions: { $all: ["crm"], $nin: ["crm_staff"] } };
 }
 function roleFor(admin) {

@@ -16,6 +16,7 @@ const schema = new mongoose.Schema({
   crmIndiaVoiceAgentNumber: { type: String, unique: true, sparse: true },
   invitedBy: { type: mongoose.Schema.Types.ObjectId, ref: "AdminAccount" },
   disabledAt: Date,
+  archivedAt: Date,
   lastLoginAt: Date,
   passwordHash: { type: String, select: false },
   crmContactRevision: { type: Number, default: 0 },

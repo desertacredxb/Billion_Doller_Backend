@@ -232,3 +232,24 @@ test("delegated directory and 9ance writes exclude owners, self and fellow IT ma
     updateOne: async filter => { assert.deepEqual(filter.$and, [scope]); assert.equal(filter.enabled, true); return { matchedCount: 0 }; },
   } }), { status: 404 });
 });
+
+test("owners can archive a disabled staff login and restore it without enabling access", async () => {
+  const person = { ...manager(), enabled: false };
+  const controller = createController({ admins: {
+    findOne: () => ({ lean: async () => person }),
+    findOneAndUpdate: async (filter, update) => {
+      assert.equal(filter.enabled, false);
+      assert.equal(filter.email, person.email);
+      assert.equal(update.$set?.enabled, undefined);
+      assert.ok(update.$set?.archivedAt || update.$unset?.archivedAt);
+      return person;
+    },
+  } });
+  for (const archived of [true, false]) {
+    const req = { principal: { id: ownerId, adminRole: "owner" }, params: { id: managerId }, body: { archived } };
+    const res = response();
+    await controller.update(req, res, assert.fail);
+    assert.equal(res.code, 200);
+    assert.equal(req.auditEvent, archived ? "staff.archived" : "staff.restored");
+  }
+});
