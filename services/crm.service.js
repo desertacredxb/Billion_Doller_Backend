@@ -200,7 +200,7 @@ async function importLeadEmails(rows) {
   return { emailsAdded, rejected };
 }
 
-async function importLeads(rows, reserve = false) {
+async function importLeads(rows, reserve = false, { preserveSource = false } = {}) {
   if (!Array.isArray(rows) || rows.length < 1 || rows.length > 100) {
     throw new CrmError(400, "Upload up to 100 lead rows per request.");
   }
@@ -261,7 +261,7 @@ async function importLeads(rows, reserve = false) {
         phone,
         name: clean(row?.name, 150),
         email: email || "",
-        source: clean(row?.source, 100) || "Upload",
+        source: preserveSource ? row.source : clean(row?.source, 100) || "Upload",
         lastNote: clean(row?.note, 1500),
         originalAgent,
         assignedTo: agent?._id || null,
