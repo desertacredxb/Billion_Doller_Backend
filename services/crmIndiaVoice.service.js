@@ -11,8 +11,11 @@ const endpoint = "https://indiavoice.rpdigitalphone.com/api_v3/click_to_call_v2"
 const deskphonePattern = /^\*?\d{2,16}$/;
 const callIdPattern = /^[a-z\d_.-]{1,120}$/i;
 
-async function setAgent(id, input, staff = Staff) {
+const { delegatedCallerFilter } = require("./adminPolicy");
+
+async function setAgent(id, input, { staff = Staff, actor } = {}) {
   const filter = { ...staffFilter, _id: asId(id) };
+  if (actor?.adminRole === "manager") filter.$and = [delegatedCallerFilter(actor)];
   if (typeof input?.deskphone !== "string" || typeof input.agentNumber !== "string") {
     throw new CrmError(400, "Enter the 9ance deskphone and the agent's calling number.");
   }
