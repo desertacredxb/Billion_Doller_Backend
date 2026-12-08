@@ -224,6 +224,14 @@ test("calling period totals cross Dubai month boundaries and an agent sees their
   const date = new Date("2026-12-07T13:00:00Z");
   t.mock.timers.enable({ apis: ["Date"], now: date.getTime() });
   let team;
+  const oldRoster = process.env.BDFX_CALLING_REPORT_ROSTER;
+  const previous = "000000000000000000000003";
+  process.env.BDFX_CALLING_REPORT_ROSTER = JSON.stringify({ aliases: [["old@example.test", "current@example.test"]],
+    excludeNames: ["Noncaller"], excludeEmails: ["ops@example.test"] });
+  t.after(() => {
+    if (oldRoster === undefined) delete process.env.BDFX_CALLING_REPORT_ROSTER;
+    else process.env.BDFX_CALLING_REPORT_ROSTER = oldRoster;
+  });
   const oldToken = process.env.BDFX_N8N_BUSINESS_REPORT_TOKEN;
   process.env.BDFX_N8N_BUSINESS_REPORT_TOKEN = "fixture";
   t.after(() => {
@@ -234,10 +242,13 @@ test("calling period totals cross Dubai month boundaries and an agent sees their
     assert.equal(url.searchParams.get("until"), "2026-12-20");
     return { ok: true, json: async () => ({
       from: "2026-11-21", through: "2026-12-07", until: "2026-12-20",
-      employees: [{ crmId: me, emails: [], scheduledDays: 23.5, scheduledToDate: 15 }],
+      employees: [{ crmId: me, emails: [], scheduledDays: 23.5, scheduledToDate: 15, workdays: { "2026-12-07": 0.5 } }],
     }) };
   });
-  t.mock.method(Call, "aggregate", async ([{ $match }]) => {
+  t.mock.method(Call, "aggregate", async pipeline => {
+    const { $match } = pipeline[0];
+    assert.deepEqual(pipeline.find(stage => stage.$project).$project.agent.$switch.branches,
+      [{ case: { $eq: ["$agent", previous] }, then: me }]);
     assert.deepEqual($match.$or[0].customerAnsweredAt, {
       $gte: new Date("2026-11-20T20:00:00Z"), $lt: new Date("2026-12-07T20:00:00Z"),
     });
@@ -250,8 +261,11 @@ test("calling period totals cross Dubai month boundaries and an agent sees their
     return groups;
   });
   t.mock.method(Staff, "find", filter => {
+    if (filter.email) return { select() { return this; }, lean: async () =>
+      [{ _id: previous, email: "old@example.test" }, { _id: me, email: "current@example.test" }] };
     assert.ok(filter.$or);
-    const roster = [{ _id: me, fullName: "Me" }];
+    const roster = [{ _id: me, fullName: "Me" }, { _id: previous, fullName: "Old" },
+      { _id: "4", fullName: "Noncaller" }, { _id: "5", email: "ops@example.test" }];
     roster.push({ _id: colleague, fullName: "Former caller" });
     return { select() { return this; }, sort() { return this; }, lean: async () => roster };
   });
@@ -262,8 +276,9 @@ test("calling period totals cross Dubai month boundaries and an agent sees their
     const { rows, teamTotals } = await callingPeriod(principal, "2026-11-21", "2026-12-07");
     assert.equal(rows.length, team ? 2 : 1);
     assert.deepEqual(teamTotals, { connected: 18, unique: 13, monthlyTarget: 2115, pending: 2104,
-      shortToDate: 1339, scheduled: 1, accounts: 2 });
-    assert.deepEqual(rows[0], { id: me, name: "Me", unique: 11, connected: 15, monthlyTarget: 2115, pending: 2104, shortToDate: 1339 });
+      shortToDate: 1339, targetToDate: 1350, dayConnected: 3, dayUnique: 2, dayTarget: 45, dayShort: 45, scheduled: 1, accounts: 2 });
+    assert.deepEqual(rows[0], { id: me, name: "Me", unique: 11, connected: 15, monthlyTarget: 2115, pending: 2104, shortToDate: 1339,
+      targetToDate: 1350, dayConnected: 0, dayUnique: 0, dayTarget: 45, dayShort: 45 });
     if (team) { assert.equal(rows[1].connected, 3); assert.equal(rows[1].pending, null); }
     await assert.rejects(callingPeriod(principal, "2026-12-07", "2026-12-01"), { status: 400 });
   }
