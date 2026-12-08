@@ -5,7 +5,7 @@ const User = require("../models/User");
 const Broker = require("../models/Broker.model");
 const Account = require("../models/account.model");
 const Order = require("../models/Order");
-const { salesTargets, readPlan, monthRange, salesTarget, matchPlans } = require("../services/crmSalesTargets.service");
+const { salesTargets, readPlan, monthRange, salesTarget, matchPlans, clearSalesReports } = require("../services/crmSalesTargets.service");
 
 const id = value => value.toString(16).padStart(24, "0");
 const caller = { _id: id(1), fullName: "Asha Caller", email: "asha@example.test" };
@@ -40,12 +40,16 @@ test("an ambiguous staff name never assigns a financial target to the wrong acco
 test("qualifying first settled deposits drive prorated shortfalls and incentives only for authorized staff", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-08T10:00:00Z") });
   const old = process.env.BDFX_CRM_MONTHLY_TARGETS;
+  const oldPolicies = process.env.BDFX_CRM_TARGET_POLICIES;
   process.env.BDFX_CRM_MONTHLY_TARGETS = JSON.stringify({
     fromMonth: "2026-12", incentiveCents: 500, minDepositCents: 5000, staff: [ftd, deposit],
   });
   t.after(() => {
     if (old === undefined) delete process.env.BDFX_CRM_MONTHLY_TARGETS;
     else process.env.BDFX_CRM_MONTHLY_TARGETS = old;
+    if (oldPolicies === undefined) delete process.env.BDFX_CRM_TARGET_POLICIES;
+    else process.env.BDFX_CRM_TARGET_POLICIES = oldPolicies;
+    clearSalesReports();
   });
 
   function query(rows) {
@@ -75,7 +79,9 @@ test("qualifying first settled deposits drive prorated shortfalls and incentives
     crmTargets: { dailyCalls: 75, joiningDate: "2026-12-08", sales: { metric: "ftd", monthlyTarget: 12 } } };
   const waitingCaller = { _id: id(6), fullName: "Waiting Caller", email: "waiting@example.test" };
   const itManager = { _id: id(7), fullName: "IT manager", email: "it@example.test", permissions: ["crm", "crm_staff"] };
-  t.mock.method(Staff, "find", () => query([caller, other, newCaller, waitingCaller, itManager]));
+  const coordinator = { _id: id(11), fullName: "Coordinator", email: "coordinator@example.test", permissions: ["crm", "crm_sales_team"] };
+  process.env.BDFX_CRM_TARGET_POLICIES = JSON.stringify({ [coordinator._id]: { teamOnly: true } });
+  t.mock.method(Staff, "find", () => query([caller, other, newCaller, waitingCaller, itManager, coordinator]));
   t.mock.method(Broker, "find", () => query([referral]));
   t.mock.method(User, "find", () => query(clients));
   t.mock.method(Account, "find", () => query(accounts));
@@ -91,7 +97,7 @@ test("qualifying first settled deposits drive prorated shortfalls and incentives
   assert.deepEqual(owner.unresolved, []);
   assert.deepEqual(owner.rows.find(row => row.name === "New Caller").target, 9);
   assert.deepEqual(owner.rows.find(row => row.name === "Waiting Caller").target, null);
-  const team = await salesTargets({ adminRole: "manager", id: id(11), permissions: ["crm", "crm_sales_team"] }, "2026-12-08");
+  const team = await salesTargets({ adminRole: "manager", id: coordinator._id, permissions: coordinator.permissions }, "2026-12-08");
   assert.deepEqual(team.rows, owner.rows);
   assert.equal(team.unresolved, undefined);
 
@@ -117,4 +123,26 @@ test("qualifying first settled deposits drive prorated shortfalls and incentives
     assert.deepEqual(scoped.rows, own.rows);
   }
   assert.deepEqual((await salesTargets({ adminRole: "manager", id: id(80) }, "2026-12-08")).rows, []);
+
+  process.env.BDFX_CRM_TARGET_POLICIES = JSON.stringify({
+    [coordinator._id]: { teamOnly: true }, [other._id]: { depositIncentiveBps: 200 },
+  });
+  const depositScore = async () => {
+    clearSalesReports();
+    const { rows } = await salesTargets({ adminRole: "manager", id: other._id, permissions: ["crm"] }, "2026-12-08");
+    return rows[0];
+  };
+  assert.equal((await depositScore()).incentiveCents, 0);
+  const repeatDeposit = { ...orders.find(row => row.accountNo === "31026"), updatedAt: new Date("2026-12-08T09:00:00Z") };
+  orders.push({ ...repeatDeposit, creditedAmount: 24_950 });
+  assert.equal((await depositScore()).incentiveCents, 0);
+  orders.push({ ...repeatDeposit, updatedAt: new Date("2026-12-08T09:30:00Z"), creditedAmount: 5_000 });
+  const aboveTarget = await depositScore();
+  assert.equal(aboveTarget.depositCents, 3_000_000);
+  assert.equal(aboveTarget.qualifyingFtds, 1);
+  assert.equal(aboveTarget.extraDepositCents, 500_000);
+  assert.equal(aboveTarget.depositIncentiveBps, 200);
+  assert.equal(aboveTarget.incentiveCents, 10_000);
+  orders.push({ ...repeatDeposit, updatedAt: new Date("2026-12-08T09:45:00Z"), creditedAmount: undefined });
+  assert.equal((await depositScore()).incentiveCents, null);
 });

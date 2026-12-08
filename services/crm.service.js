@@ -512,6 +512,7 @@ async function overview(principal, day, scope) {
   const staff = teamMetrics ? await activeStaff() : await Staff.find(staffFilter).where("_id").equals(principal.id)
     .select("_id fullName email permissions archivedAt crmTargets crmIndiaVoiceDeskphone crmIndiaVoiceAgentNumber crmIndiaVoiceSipUser crmIndiaVoiceExtension").lean();
   const roster = readCallingRoster();
+  const teamTargetsOnly = callerWithTeamReport && roster.targetPolicies[principal.id]?.teamOnly === true;
   const aliases = await resolveAliases(roster.aliases);
   const eligible = new Map(callingStaff(staff, roster, date.day, aliases).map(agent => [String(agent._id), dailyCallingTarget(agent)]));
   const ids = staff.map(agent => agent._id);
@@ -543,7 +544,7 @@ async function overview(principal, day, scope) {
     myDataBank: teamBank ? null : bank,
     ...(bankRoster && { dataBankAgents: bankRoster.map(a => ({ id: String(a._id), name: a.fullName || a.email })) }),
     pending,
-    ...(callerWithTeamReport && { teamReportAgents: staff.map(reportRow) }),
+    ...(callerWithTeamReport && { teamReportAgents: staff.map(reportRow), teamTargetsOnly }),
     agents: workspaceStaff.map(agent => ({
       ...reportRow(agent),
       ...(agent.crmIndiaVoiceSipUser && (owner || !team) ? { indiaVoiceSipUser: agent.crmIndiaVoiceSipUser } : {}),
