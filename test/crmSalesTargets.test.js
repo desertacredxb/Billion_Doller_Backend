@@ -91,7 +91,11 @@ test("qualifying first settled deposits drive prorated shortfalls and incentives
   assert.deepEqual(owner.unresolved, []);
   assert.deepEqual(owner.rows.find(row => row.name === "New Caller").target, 9);
   assert.deepEqual(owner.rows.find(row => row.name === "Waiting Caller").target, null);
-  const own = await salesTargets({ adminRole: "manager", id: caller._id }, "2026-12-08");
+  const team = await salesTargets({ adminRole: "manager", id: id(11), permissions: ["crm", "crm_sales_team"] }, "2026-12-08");
+  assert.deepEqual(team.rows, owner.rows);
+  assert.equal(team.unresolved, undefined);
+
+  const own = await salesTargets({ adminRole: "manager", id: caller._id, permissions: ["crm"] }, "2026-12-08");
   assert.deepEqual(own.rows.map(row => row.name), [caller.fullName]);
   assert.equal(own.rows[0].target, 20);
   assert.equal(own.rows[0].achieved, 23);
@@ -108,5 +112,9 @@ test("qualifying first settled deposits drive prorated shortfalls and incentives
   assert.equal(otherReport.rows[0].depositCents, 5000);
   assert.equal(otherReport.rows[0].short, 2_495_000);
   assert.equal(otherReport.rows[0].incentiveCents, null);
+  for (const permissions of [["crm", "crm_team", "crm_staff"], ["crm_sales_team"]]) {
+    const scoped = await salesTargets({ adminRole: "manager", id: caller._id, permissions }, "2026-12-08");
+    assert.deepEqual(scoped.rows, own.rows);
+  }
   assert.deepEqual((await salesTargets({ adminRole: "manager", id: id(80) }, "2026-12-08")).rows, []);
 });
