@@ -156,7 +156,7 @@ router.post("/team/:id/call-pay-rate", access.owner, run(async (req, res) => {
 router.get("/distributions/sources", leadDataAccess, run(async (_req, res) => res.json(await batches.sources())));
 router.get("/distributions/options", leadDataAccess, run(async (_req, res) => {
   const [sources, staff] = await Promise.all([batches.sources(), crm.activeStaff(true)]);
-  res.json({ sources, agents: staff.map(a => ({ id: String(a._id), name: a.fullName || a.email })) });
+  res.json({ sources, limits: batches.limits, agents: staff.map(a => ({ id: String(a._id), name: a.fullName || a.email })) });
 }));
 router.post("/distributions", leadDataAccess, run(async (req, res) => {
   const result = await batches.assign(req.principal, req.body);
