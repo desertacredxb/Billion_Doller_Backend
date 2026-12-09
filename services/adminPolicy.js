@@ -1,5 +1,5 @@
 const normalizeEmail = value => typeof value === "string" ? value.trim().toLowerCase() : "";
-const PERMISSIONS = ["clients", "partners", "finance", "support", "enquiries", "content", "reports", "crm", "website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view", "crm_assign", "ib_approval", "crm_lead_data", "crm_data_bank", "crm_staff"];
+const PERMISSIONS = ["clients", "partners", "finance", "support", "enquiries", "content", "reports", "crm", "website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view", "crm_assign", "ib_approval", "crm_lead_data", "crm_data_bank", "crm_staff", "crm_sales_team"];
 function canManageLeadData(principal) {
   return principal?.adminRole === "owner" || (principal?.adminRole === "manager" &&
     principal.permissions?.includes("crm") && principal.permissions.includes("crm_lead_data"));
@@ -29,7 +29,7 @@ function roleFor(admin) {
 }
 function permissionForRequest(req) {
   const path = String(req.originalUrl || "").split("?")[0].replace(/\/+$/, "");
-  if (req.method === "POST" && path === "/api/crm/session/activity") return "session";
+  if (req.method === "POST" && ["/api/crm/session/activity", "/api/auth/admin/session/activity"].includes(path)) return "session";
   if (path === "/api/auth/admin/session" || path === "/api/operations/overview") return "session";
   if (["GET", "HEAD"].includes(req.method) && (path === "/api/mt5/balance-directory" ||
       /^\/api\/mt5\/clients\/[a-f\d]{24}\/balances(?:\/[1-9]\d{3,11})?$/i.test(path))) return "client_balances";

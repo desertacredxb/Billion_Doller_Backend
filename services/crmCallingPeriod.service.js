@@ -2,7 +2,8 @@ const axios = require("axios");
 const { ownerEmails } = require("./adminPolicy");
 const Staff = require("../models/AdminAccount");
 const { CrmError, dubaiDay, staffFilter } = require("./crm.service");
-const { confirmedCounts, target } = require("./crmConnected.service");
+const { confirmedCounts } = require("./crmConnected.service");
+const { readCallingRoster, callingStaff, resolveAliases, dailyCallingTarget } = require("./crmTargetRoster");
 
 const firstCycle = "2026-11-21";
 const scheduleUrl = "https://n8n.srv2093676.hstgr.cloud/webhook/bdfx-calling-schedule";
@@ -59,23 +60,10 @@ function matchedSchedule(agent, schedules) {
   return matches.length === 1 ? matches[0] : null;
 }
 
-function reportRoster() {
-  // Deployment-specific account references stay outside the code repository.
-  return JSON.parse(process.env.BDFX_CALLING_REPORT_ROSTER || "{}");
-}
-
-async function resolveAliases(pairs = []) {
-  if (!pairs.length) return [];
-  const staff = await Staff.find({ email: { $in: pairs.flat() } }).select("_id email").lean();
-  const ids = new Map(staff.map(person => [person.email, person._id]));
-  return pairs.filter(([oldLogin, currentLogin]) => ids.has(oldLogin) && ids.has(currentLogin))
-    .map(([oldLogin, currentLogin]) => ({ previous: ids.get(oldLogin), current: ids.get(currentLogin) }));
-}
-
 const targetFields = ["monthlyTarget", "pending", "targetToDate", "shortToDate", "dayTarget", "dayShort"];
 
 async function readTeamPeriod(from, through, until) {
-  const roster = reportRoster();
+  const roster = readCallingRoster();
   const aliases = await resolveAliases(roster.aliases);
   const [days, schedules] = await Promise.all([
     confirmedCounts(dubaiDay(from).start, dubaiDay(through).end, undefined, aliases),
@@ -96,13 +84,12 @@ async function readTeamPeriod(from, through, until) {
     totals.set(key, counts);
   }
   const filter = { archivedAt: null, email: { $nin: ownerEmails() }, $or: [staffFilter, { _id: { $in: [...totals.keys()] } }] };
-  const staff = await Staff.find(filter).select("_id fullName email").sort({ fullName: 1, _id: 1 }).lean();
-  const previousIds = new Set(aliases.map(pair => String(pair.previous)));
-  const eligible = staff.filter(agent => !previousIds.has(String(agent._id)) &&
-    !roster.excludeEmails?.includes(agent.email) && !roster.excludeNames?.includes(agent.fullName?.trim()));
+  const staff = await Staff.find(filter).select("_id fullName email permissions crmTargets").sort({ fullName: 1, _id: 1 }).lean();
+  const eligible = callingStaff(staff, roster, through, aliases);
   const rows = eligible.map(agent => {
     const id = String(agent._id), counts = totals.get(id) || emptyCounts;
     const schedule = matchedSchedule(agent, schedules);
+    const target = dailyCallingTarget(agent);
     const monthlyTarget = schedule ? schedule.scheduledDays * target : null;
     const targetToDate = schedule ? schedule.scheduledToDate * target : null;
     const fraction = schedule?.workdays?.[through];
@@ -125,11 +112,14 @@ async function readTeamPeriod(from, through, until) {
   return { from, through, until, scheduleAvailable: schedules !== null, rows, teamTotals };
 }
 
-async function callingPeriod(principal, requestedStart, through) {
+async function callingPeriod(principal, requestedStart, through, period) {
   if (!through) throw new CrmError(400, "Choose a report date.");
   dubaiDay(through);
   const offset = Number(through.slice(-2)) >= 21 ? 0 : -1;
-  const from = monthDay(through, offset, 21), until = monthDay(through, offset + 1, 20);
+  if (period !== undefined && period !== "calendar") throw new CrmError(400, "Choose a supported calling period.");
+  const calendar = period === "calendar";
+  const from = calendar ? monthDay(through, 0, 1) : monthDay(through, offset, 21);
+  const until = calendar ? monthDay(through, 1, 0) : monthDay(through, offset + 1, 20);
   if ((requestedStart && requestedStart !== from) || from < firstCycle || through > dubaiDay().day) {
     throw new CrmError(400, "Choose a reporting date from 21 November 2026 through today in Dubai.");
   }
@@ -138,13 +128,14 @@ async function callingPeriod(principal, requestedStart, through) {
   // All callers share the same team totals. Only report roles receive the team roster.
   const now = Date.now();
   for (const [day, entry] of reportCache) if (entry.expires <= now) reportCache.delete(day);
-  if (!reportCache.has(through)) {
+  const key = from + "/" + through + "/" + until;
+  if (!reportCache.has(key)) {
     const result = readTeamPeriod(from, through, until);
-    reportCache.set(through, { result, expires: now + 30_000 });
-    result.catch(() => { if (reportCache.get(through)?.result === result) reportCache.delete(through); });
+    reportCache.set(key, { result, expires: now + 30_000 });
+    result.catch(() => { if (reportCache.get(key)?.result === result) reportCache.delete(key); });
   }
-  const report = await reportCache.get(through).result;
+  const report = await reportCache.get(key).result;
   return team ? report : { ...report, rows: report.rows.filter(row => row.id === String(principal.id)) };
 }
 
-module.exports = { callingPeriod };
+module.exports = { callingPeriod, clearCallingReports: () => reportCache.clear() };

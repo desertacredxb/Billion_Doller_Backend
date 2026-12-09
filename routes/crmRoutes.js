@@ -13,6 +13,7 @@ const { AUDIO_LIMIT, createCrmAssistant } = require("../services/crmAssistant.se
 
 const callPay = require("../services/crmCallPay.service");
 const { callingPeriod } = require("../services/crmCallingPeriod.service");
+const { salesTargets } = require("../services/crmSalesTargets.service");
 const ibWallet = require("../services/crmIbWallet.service");
 const batches = require("../services/crmDistribution.service");
 const { canManageLeadData } = require("../services/adminPolicy");
@@ -52,7 +53,10 @@ router.get("/overview", run(async (req, res) => {
   res.set("Cache-Control", "no-store").json({ ...report, indiaVoiceConfigured: indiaVoice.configured() });
 }));
 router.get("/calling-period", run(async (req, res) => {
-  res.set("Cache-Control", "no-store").json(await callingPeriod(req.principal, req.query.from, req.query.through));
+  res.set("Cache-Control", "no-store").json(await callingPeriod(req.principal, req.query.from, req.query.through, req.query.period));
+}));
+router.get("/sales-targets", run(async (req, res) => {
+  res.set("Cache-Control", "private, no-store").json(await salesTargets(req.principal, req.query.day));
 }));
 router.get("/client-financials", require("../controllers/clientFinancials").staffFinancials);
 const ibReports = require("../controllers/adminIbFunding");
@@ -152,7 +156,7 @@ router.post("/team/:id/call-pay-rate", access.owner, run(async (req, res) => {
 router.get("/distributions/sources", leadDataAccess, run(async (_req, res) => res.json(await batches.sources())));
 router.get("/distributions/options", leadDataAccess, run(async (_req, res) => {
   const [sources, staff] = await Promise.all([batches.sources(), crm.activeStaff(true)]);
-  res.json({ sources, agents: staff.map(a => ({ id: String(a._id), name: a.fullName || a.email })) });
+  res.json({ sources, limits: batches.limits, agents: staff.map(a => ({ id: String(a._id), name: a.fullName || a.email })) });
 }));
 router.post("/distributions", leadDataAccess, run(async (req, res) => {
   const result = await batches.assign(req.principal, req.body);

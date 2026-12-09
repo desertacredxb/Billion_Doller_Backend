@@ -12,6 +12,7 @@ const Order = require("../models/Order");
 const identity = require("../utils/registrationIdentity");
 
 const { target: TARGET, confirmedCounts } = require("./crmConnected.service");
+const { readCallingRoster, callingStaff, resolveAliases, dailyCallingTarget } = require("./crmTargetRoster");
 const attendance = require("./crmAttendance.service");
 const DAY_MS = 86_400_000;
 const DUBAI_OFFSET = 4 * 3_600_000;
@@ -88,7 +89,7 @@ function activeStaff(mappedOnly = false) {
     ? { crmIndiaVoiceDeskphone: { $type: "string", $gt: "" }, crmIndiaVoiceAgentNumber: { $type: "string", $gt: "" } }
     : { _id: { $in: [] } };
   const filter = mappedOnly ? { ...staffFilter, ...eligible } : staffFilter;
-  return Staff.find(filter).select("_id fullName email crmIndiaVoiceDeskphone crmIndiaVoiceAgentNumber crmIndiaVoiceSipUser crmIndiaVoiceExtension").sort({ fullName: 1, _id: 1 }).lean();
+  return Staff.find(filter).select("_id fullName email permissions archivedAt crmTargets crmIndiaVoiceDeskphone crmIndiaVoiceAgentNumber crmIndiaVoiceSipUser crmIndiaVoiceExtension").sort({ fullName: 1, _id: 1 }).lean();
 }
 
 function staffKeys(staff) {
@@ -383,8 +384,10 @@ async function reconcileAttemptedLeads(leadIds, { calls = Call, leads = Lead } =
   return corrected;
 }
 
-async function progress(staff, date, now = new Date()) {
+async function progress(staff, date, now = new Date(), aliases = []) {
   const ids = staff.map(agent => agent._id);
+  const activeIds = new Set(ids.map(String));
+  const lookupIds = ids.concat(aliases.filter(alias => activeIds.has(String(alias.current))).map(alias => alias.previous));
   const [queues, counts, pickups] = await Promise.all([
     Lead.aggregate([
       { $match: { assignedTo: { $in: ids }, ...readyFilter(now) } },
@@ -401,7 +404,7 @@ async function progress(staff, date, now = new Date()) {
         talkSeconds: { $sum: { $cond: [{ $in: ["$kind", ["hashmi", "indiavoice"]] }, "$talkSeconds", 0] } },
       } },
     ]),
-    confirmedCounts(date.start, date.end, ids),
+    confirmedCounts(date.start, date.end, lookupIds, aliases),
   ]);
   const byQueue = new Map(queues.map(item => [String(item._id), item.ready]));
   const byCall = new Map(counts.map(item => [String(item._id), item]));
@@ -507,10 +510,14 @@ async function overview(principal, day, scope) {
   const callerWithTeamReport = principal.adminRole === "manager" && principal.permissions?.includes("crm") && principal.permissions.includes("crm_team");
   const teamMetrics = team || callerWithTeamReport;
   const staff = teamMetrics ? await activeStaff() : await Staff.find(staffFilter).where("_id").equals(principal.id)
-    .select("_id fullName crmIndiaVoiceDeskphone crmIndiaVoiceAgentNumber crmIndiaVoiceSipUser crmIndiaVoiceExtension").lean();
+    .select("_id fullName email permissions archivedAt crmTargets crmIndiaVoiceDeskphone crmIndiaVoiceAgentNumber crmIndiaVoiceSipUser crmIndiaVoiceExtension").lean();
+  const roster = readCallingRoster();
+  const teamTargetsOnly = callerWithTeamReport && roster.targetPolicies[principal.id]?.teamOnly === true;
+  const aliases = await resolveAliases(roster.aliases);
+  const eligible = new Map(callingStaff(staff, roster, date.day, aliases).map(agent => [String(agent._id), dailyCallingTarget(agent)]));
   const ids = staff.map(agent => agent._id);
   const [stats, bank, pending, followUps, shifts, bankAgents] = await Promise.all([
-    progress(staff, date),
+    progress(staff, date, new Date(), aliases),
     dataBankCounts(teamBank ? null : asId(principal.id)),
     teamBank ? Lead.countDocuments({ assignmentPending: true, ...contactable }) : null,
     teamMetrics ? countFollowUps(ids, date, new Date()) : [],
@@ -521,6 +528,7 @@ async function overview(principal, day, scope) {
   const reportRow = agent => ({
     id: String(agent._id),
     name: agent.fullName || agent.email,
+    callTarget: eligible.get(String(agent._id)) ?? null,
     attendance: shifts.get(String(agent._id)) || null,
     overdue: due.get(String(agent._id))?.overdue || 0,
     ...stats.get(String(agent._id)),
@@ -536,7 +544,7 @@ async function overview(principal, day, scope) {
     myDataBank: teamBank ? null : bank,
     ...(bankRoster && { dataBankAgents: bankRoster.map(a => ({ id: String(a._id), name: a.fullName || a.email })) }),
     pending,
-    ...(callerWithTeamReport && { teamReportAgents: staff.map(reportRow) }),
+    ...(callerWithTeamReport && { teamReportAgents: staff.map(reportRow), teamTargetsOnly }),
     agents: workspaceStaff.map(agent => ({
       ...reportRow(agent),
       ...(agent.crmIndiaVoiceSipUser && (owner || !team) ? { indiaVoiceSipUser: agent.crmIndiaVoiceSipUser } : {}),

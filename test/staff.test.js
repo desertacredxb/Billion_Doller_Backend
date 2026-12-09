@@ -73,7 +73,7 @@ test("configured bootstrap managers get separate identities without passwords or
   await run();
   assert.equal(state.row.email, "manager@example.invalid");
   assert.equal(state.row.invitedBy, ownerId);
-  assert.deepEqual(state.row.permissions, PERMISSIONS.filter(permission => !["website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view", "crm_assign", "ib_approval", "crm_lead_data", "crm_data_bank", "crm_staff"].includes(permission)));
+  assert.deepEqual(state.row.permissions, PERMISSIONS.filter(permission => !["website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view", "crm_assign", "ib_approval", "crm_lead_data", "crm_data_bank", "crm_staff", "crm_sales_team"].includes(permission)));
   assert.equal(state.entries[0].details.permissions.includes("website_analytics"), false);
   assert.equal(state.row.passwordHash, undefined); assert.equal(state.entries.length, 1);
   state.row.enabled = false; await run();
@@ -196,9 +196,23 @@ test("CRM IT management is explicitly granted and limited to CRM agents and thei
     await controller.create({ principal: actor, body: { fullName: "Test Agent", email: "agent@example.invalid", permissions } }, res, assert.fail);
     assert.equal(res.code, permissions.includes("crm") && permissions.length === 1 ? 201 : 403);
   }
+  const crmTargets = { dailyCalls: 75, joiningDate: "2027-01-09", sales: { metric: "ftd", monthlyTarget: 12 } };
+  const newAgent = response();
+  await controller.create({ principal: actor, body: { fullName: "Test Agent", email: "agent@example.invalid", permissions: ["crm"], crmTargets } }, newAgent, assert.fail);
+  assert.equal(newAgent.code, 201);
+  assert.deepEqual(newAgent.data.data.crmTargets, crmTargets);
+  const invalid = response();
+  await controller.create({ principal: actor, body: {
+    fullName: "Test Agent", email: "agent@example.invalid", permissions: ["crm"],
+    crmTargets: { ...crmTargets, joiningDate: null },
+  } }, invalid, assert.fail);
+  assert.equal(invalid.code, 400);
   const rejected = response();
   await controller.update({ principal: actor, params: { id }, body: { permissions: ["finance"] } }, rejected, assert.fail);
   assert.equal(rejected.code, 403);
+  const targetEdit = response();
+  await controller.update({ principal: actor, params: { id }, body: { crmTargets } }, targetEdit, assert.fail);
+  assert.equal(targetEdit.code, 403);
   let readFilter;
   admins.findOne = filter => { readFilter = filter; return { lean: async () => ({ ...manager(), _id: id, permissions: ["crm"] }) }; };
   admins.findOneAndUpdate = filter => {

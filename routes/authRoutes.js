@@ -56,6 +56,7 @@ router.post("/admin/request-code", adminLimiter, adminAuth.requestCode);
 router.post("/admin/verify-code", adminLimiter, adminAuth.verifyCode);
 
 router.use(auth, access.principal);
+router.post("/admin/session/activity", access.admin, adminAuth.renewSession);
 router.get("/admin/session", access.admin, (req, res) => {
   res.set("Cache-Control", "no-store");
   res.json({ email: req.principal.email, fullName: req.principal.fullName, role: req.principal.adminRole, permissions: req.principal.permissions, contactRevision: req.principal.contactRevision || 0 });
