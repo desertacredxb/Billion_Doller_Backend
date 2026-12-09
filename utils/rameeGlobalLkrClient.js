@@ -9,9 +9,9 @@ function createLkrClient({
   accessKey,
   fetchImpl = fetch,
   currency = "LKR",
+  minMinor = 100000,
   maxMinor = 10000000
 }) {
-  // Validate API base URL
   if (typeof baseUrl !== "string" || !URL.canParse(baseUrl)) {
     throw new Error(
       "Set the HTTPS API base URL supplied by RameeGlobalPay."
@@ -33,7 +33,6 @@ function createLkrClient({
     );
   }
 
-  // Validate agent code
   if (
     typeof agentCode !== "string" ||
     !/^[\x21-\x7e]{16}$/.test(agentCode)
@@ -47,10 +46,17 @@ function createLkrClient({
     throw new Error("A valid HTTP fetch implementation is required.");
   }
 
-  // Initialize encryption
+  if (
+    !Number.isSafeInteger(minMinor) ||
+    !Number.isSafeInteger(maxMinor) ||
+    minMinor < 1 ||
+    maxMinor < minMinor
+  ) {
+    throw new Error("Invalid LKR deposit limits.");
+  }
+
   const cipher = createCipher(accessKey);
 
-  // Common API request function
   async function request(path, payload) {
     const endpoint = new URL(base);
 
@@ -59,16 +65,6 @@ function createLkrClient({
 
     const encryptedBody = JSON.stringify({
       data: cipher.encrypt(payload)
-    });
-
-    // Temporary staging diagnostics
-    console.log("[RAMEE LKR] OUTGOING REQUEST", {
-      method: "POST",
-      endpoint: endpoint.href,
-      headers: {
-        "X-Agent-Code": "[REDACTED]",
-        "Content-Type": "application/json"
-      }
     });
 
     let response;
@@ -85,7 +81,6 @@ function createLkrClient({
         signal: AbortSignal.timeout(10000)
       });
 
-      // Detect mocks or implementations that return undefined
       if (
         !pendingRequest ||
         typeof pendingRequest.then !== "function"
@@ -95,16 +90,10 @@ function createLkrClient({
 
       response = await pendingRequest;
     } catch {
-      throw new Error(
-        "Could not reach RameeGlobalPay."
-      );
+      throw new Error("Could not reach RameeGlobalPay.");
     }
 
-    // Validate HTTP response
-    if (
-      !response ||
-      typeof response.text !== "function"
-    ) {
+    if (!response || typeof response.text !== "function") {
       throw new Error(
         "RameeGlobalPay returned an invalid HTTP response."
       );
@@ -120,18 +109,12 @@ function createLkrClient({
       );
     }
 
-    // Log status only; do not expose payment response data
-    console.log("[RAMEE LKR] INCOMING RESPONSE", {
-      httpStatus: response.status
-    });
-
     if (!response.ok) {
       throw new Error(
         `RameeGlobalPay request returned HTTP ${response.status}.`
       );
     }
 
-    // Parse JSON response
     let result;
 
     try {
@@ -158,7 +141,7 @@ function createLkrClient({
       );
     }
 
-    // Decrypt provider response envelope when present
+    // Support encrypted response envelopes if the provider returns them.
     if (typeof result.data === "string") {
       if (result.success !== true) {
         throw new Error(
@@ -190,17 +173,16 @@ function createLkrClient({
   }
 
   return {
-    // Create LKR deposit checkout
     async createCheckout({ orderid, amountLkrMinor }) {
       if (
         typeof orderid !== "string" ||
         !reference.test(orderid) ||
         !Number.isSafeInteger(amountLkrMinor) ||
-        amountLkrMinor < 1 ||
+        amountLkrMinor < minMinor ||
         amountLkrMinor > maxMinor
       ) {
         throw new Error(
-          "Invalid RameeGlobalPay deposit."
+          `Invalid RameeGlobalPay deposit. Minimum amount is ${minMinor / 100} LKR.`
         );
       }
 
@@ -244,7 +226,6 @@ function createLkrClient({
       };
     },
 
-    // Check deposit status
     depositStatus(orderid) {
       if (
         typeof orderid !== "string" ||
@@ -255,13 +236,9 @@ function createLkrClient({
         );
       }
 
-      return request(
-        "/order/status",
-        { orderid }
-      );
+      return request("/order/status", { orderid });
     },
 
-    // Verify and decode deposit callback
     decodeDepositCallback(envelope) {
       if (envelope?.agentCode !== agentCode) {
         throw new Error(
@@ -285,7 +262,6 @@ function createLkrClient({
       return event;
     },
 
-    // Retrieve payout methods
     async listPayoutMethods() {
       const result = await request(
         "/payout/methods",
