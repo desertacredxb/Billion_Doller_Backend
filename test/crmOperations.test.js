@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { credit, monthlyTotals } = require("../services/crmCallPay.service");
 const { summarize } = require("../services/crmAttendance.service");
-const { validate } = require("../services/crmDistribution.service");
+const { assign, limits, validate } = require("../services/crmDistribution.service");
 
 test("team reporting includes unmapped callers and separates attempts, answered calls and unique pickups", async t => {
   const { followUpReport, staffFilter, unassignedFilter } = require("../services/crm.service");
@@ -74,6 +74,57 @@ test("distribution rejects duplicate seats and invalid totals before reserving s
   assert.deepEqual(validate(body), body.agents);
   assert.throws(() => validate({ ...body, agents: body.agents.concat(body.agents) }), { status: 400 });
   assert.throws(() => validate({ ...body, quantity: -1 }), { status: 400 });
+  assert.throws(() => validate({ ...body, quantity: limits.perAgent + 1 }), { status: 400 });
+});
+
+test("a 9,000-lead distribution splits stock evenly and can retry once committed", async t => {
+  const mongoose = require("mongoose");
+  const Staff = require("../models/AdminAccount");
+  const Lead = require("../models/CrmLead");
+  const Distribution = require("../models/CrmDistribution");
+  const id = value => value.toString(16).padStart(24, "0");
+  const agents = Array.from({ length: 9 }, (_, index) => id(index + 1));
+  const stock = Array.from({ length: 9000 }, (_, index) => ({ _id: id(index + 100) }));
+  const session = {};
+  const input = { requestId: "00000000-1111-2222-3333-444444444444", source: "Fixture", agents, quantity: 9000 };
+  const manager = { id: id(10) };
+  let recorded;
+  let writeCount = 0;
+  const query = value => ({
+    select() { return this; }, sort() { return this; },
+    limit(count) { assert.equal(count, input.quantity); return this; },
+    session(value) { assert.equal(value, session); return this; },
+    lean() { return this; }, then(resolve) { return Promise.resolve(value).then(resolve); },
+  });
+  t.mock.method(mongoose.connection, "transaction", run => run(session));
+  t.mock.method(Staff, "find", () => query(agents.map(_id => ({ _id }))));
+  t.mock.method(Distribution, "findById", key => { assert.equal(key, input.requestId); return query(recorded); });
+  t.mock.method(Lead, "find", filter => {
+    assert.equal(filter.source, input.source);
+    assert.equal(filter.assignedTo, null);
+    return query(stock);
+  });
+  t.mock.method(Lead, "bulkWrite", async (updates, options) => {
+    writeCount++;
+    assert.equal(options.session, session);
+    assert.equal(updates.length, agents.length);
+    for (const [index, { updateMany }] of updates.entries()) {
+      assert.equal(String(updateMany.update.$set.assignedTo), agents[index]);
+      assert.equal(updateMany.filter.assignedTo, null);
+      assert.equal(updateMany.filter.source, input.source);
+      assert.deepEqual(updateMany.filter._id.$in, stock.filter((_, i) => i % agents.length === index).map(lead => lead._id));
+    }
+    return { modifiedCount: stock.length };
+  });
+  t.mock.method(Distribution, "create", async ([record], options) => {
+    assert.equal(options.session, session);
+    recorded = record;
+  });
+  assert.throws(() => validate({ ...input, quantity: 9001 }), { status: 400 });
+  const expected = { assigned: 9000, counts: Array(9).fill(1000) };
+  assert.deepEqual(await assign(manager, input), expected);
+  assert.deepEqual(await assign(manager, input), expected);
+  assert.equal(writeCount, 1);
 });
 
 test("staff stock, pending calls and remark lists use the signed-in caller's assignment", async t => {

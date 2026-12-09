@@ -4,6 +4,7 @@ const Distribution = require("../models/CrmDistribution");
 const { asId, assertRequestId, CrmError, unassignedFilter, activeStaff } = require("./crm.service");
 
 const available = { ...unassignedFilter, lastOutcome: null };
+const limits = Object.freeze({ perAgent: 1000, total: 20_000 });
 
 async function sources() {
   return Lead.aggregate([
@@ -15,13 +16,16 @@ async function sources() {
 
 function validate(input) {
   assertRequestId(input?.requestId);
-  if (!Number.isInteger(input.quantity) || input.quantity < 1 || input.quantity > 1000 ||
-      typeof input.source !== "string" || input.source.length > 100 ||
+  if (typeof input.source !== "string" || input.source.length > 100 ||
       !Array.isArray(input.agents) || input.agents.length === 0 || input.agents.length > 100) {
-    throw new CrmError(400, "Select agents, a source and 1–1,000 numbers.");
+    throw new CrmError(400, "Select a valid source and at least one agent.");
   }
   const agents = input.agents.map(value => String(asId(value)));
   if (new Set(agents).size !== agents.length) throw new CrmError(400, "Select each agent once.");
+  const max = Math.min(limits.total, agents.length * limits.perAgent);
+  if (!Number.isSafeInteger(input.quantity) || input.quantity < 1 || input.quantity > max) {
+    throw new CrmError(400, `Enter 1 to ${max.toLocaleString("en")} leads for the selected agents.`);
+  }
   return agents;
 }
 
@@ -44,15 +48,14 @@ async function assign(principal, input) {
       // Use reserved stock first, then ordinary unassigned stock. Never take another agent's lead.
       const leads = await Lead.find(filter).sort({ manualDistributionOnly: -1, registeredAt: -1, createdAt: 1, _id: 1 })
         .select("_id").limit(quantity).session(session).lean();
-      const counts = agents.map(() => 0);
+      const allocations = agents.map(() => []);
+      for (const [index, lead] of leads.entries()) allocations[index % agents.length].push(lead._id);
+      const counts = allocations.map(ids => ids.length);
       const now = new Date();
-      const updates = leads.map((lead, index) => {
-        const seat = index % agents.length;
-        counts[seat]++;
-        return { updateOne: { filter: { ...filter, _id: lead._id }, update: {
-          $set: { assignedTo: asId(agents[seat]), assignedAt: now }, $unset: { manualDistributionOnly: "" },
-        } } };
-      });
+      const updates = allocations.flatMap((ids, index) => ids.length ? [{ updateMany: {
+        filter: { ...filter, _id: { $in: ids } },
+        update: { $set: { assignedTo: asId(agents[index]), assignedAt: now }, $unset: { manualDistributionOnly: "" } },
+      } }] : []);
       if (updates.length) {
         const updated = await Lead.bulkWrite(updates, { session });
         if (updated.modifiedCount !== leads.length) throw new CrmError(409, "Available leads changed. Try the distribution again.");
@@ -69,4 +72,4 @@ async function assign(principal, input) {
   }
 }
 
-module.exports = { assign, sources, validate };
+module.exports = { assign, limits, sources, validate };
