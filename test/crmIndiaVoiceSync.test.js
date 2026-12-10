@@ -30,6 +30,7 @@ test("polls mapped numbers, paginates backfill, retries failed writes and shares
     post: async (url, body, opts) => {
       assert.match(url, /\/api_v3\/call_list_v2$/);
       assert.equal(opts.maxRedirects, 0);
+      assert.equal(opts.timeout, 20000);
       assert.equal(opts.fetchOptions.redirect, "error");
       assert.equal(body.get("member_num"), "09876543210");
       assert.equal(body.get("deskphone"), "12345");
@@ -112,4 +113,25 @@ test("member history refuses a provider response containing a different agent", 
     save: async (r) => { saved.push(r); return true; } });
   await sync.tick();
   assert.deepEqual(saved, []);
+});
+
+test("resumes a verified member history checkpoint when its provider row count still matches", async () => {
+  const mapped = { ...agent, crmIndiaVoiceExtension: "*12345" };
+  const env = { BDFX_INDIAVOICE_API_USERNAME: "test", BDFX_INDIAVOICE_API_PASSWORD: "test",
+    BDFX_INDIAVOICE_HISTORY_FROM: "12345:2026-02-01:2:51" };
+  for (const total of [51, 52]) {
+    const pages = [];
+    const sync = createSync({ env, now: () => now, staff: { find: () => ({ select: () => ({ lean: () => [mapped] }) }) },
+      log: { info() {}, warn() {} }, post: async (_url, body, options) => {
+        assert.equal(body.has("deskphone"), false);
+        assert.equal(options.timeout, 45000);
+        const page = Number(body.get("current_page"));
+        pages.push(page);
+        const result = Array.from({ length: page < 3 ? 25 : total - 50 },
+          (_, i) => ({ ...row, deskphone: "99999", sid_id: `${page}${100 + i}` }));
+        return { data: { type: "success", current_page: page, total, result } };
+      }, save: async () => true });
+    await sync.tick();
+    assert.deepEqual(pages, total === 51 ? [1, 3] : [1, 2, 3]);
+  }
 });

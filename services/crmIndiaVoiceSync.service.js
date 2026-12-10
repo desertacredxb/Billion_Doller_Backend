@@ -38,11 +38,14 @@ function callReport(row, agent, offset, now, { since,
 }
 
 function requestedHistory(value) {
-  const match = /^(\d{2,16}):(\d{4}-\d{2}-\d{2})$/.exec(value ?? "");
+  const match = /^(\d{2,16}):(\d{4}-\d{2}-\d{2})(?::([1-9]\d{0,5}):([1-9]\d{0,9}))?$/.exec(value ?? "");
   if (!match) return null;
   const date = reportDate(`${match[2]} 00:00:00`, "+04:00");
-  return date && new Date(+date + 4 * 60 * 60 * 1000).toISOString().slice(0, 10) === match[2]
-    ? { extension: match[1], since: +date, day: match[2] } : null;
+  if (!date || new Date(+date + 4 * 60 * 60 * 1000).toISOString().slice(0, 10) !== match[2]) return null;
+  const lastPage = Number(match[3]);
+  const total = Number(match[4]);
+  const checkpoint = lastPage * pageSize < total ? { lastPage, total } : null;
+  return { extension: match[1], since: +date, day: match[2], checkpoint };
 }
 
 function readPageData(data, page) {
@@ -70,7 +73,7 @@ function createSync({ post = axios.post, staff = Staff, save = recordReport, env
     const body = new URLSearchParams({ member_num: providerAgentNumber(agent.crmIndiaVoiceAgentNumber), current_page: String(page) });
     if (lookup.deskphone) body.set("deskphone", lookup.deskphone);
     const options = { auth: { username: env.BDFX_INDIAVOICE_API_USERNAME.trim(), password: env.BDFX_INDIAVOICE_API_PASSWORD },
-      timeout: 20000, maxRedirects: 0, maxContentLength: 1024 * 1024 };
+      timeout: historical ? 45000 : 20000, maxRedirects: 0, maxContentLength: 1024 * 1024 };
     const read = adapter => post(endpoint, body, { ...options, adapter,
       ...(adapter === "fetch" ? { fetchOptions: { redirect: "error" } } : {}) });
     const adapter = historical ? historicalAdapter : "fetch";
@@ -100,7 +103,8 @@ function createSync({ post = axios.post, staff = Staff, save = recordReport, env
     // Some linked members have records under the provider's member search without a deskphone filter.
     // In that response the provider can report a shared originating deskphone. Validate every
     // row's member number and keep the assigned-line check for filtered deskphone responses.
-    if (progress.historical) lookups.push({});
+    if (progress.historical && history.checkpoint) lookups.unshift({});
+    else if (progress.historical) lookups.push({});
     let result;
     let failure;
     for (const lookup of lookups) {
@@ -151,6 +155,12 @@ function createSync({ post = axios.post, staff = Staff, save = recordReport, env
         answered: matched.filter(row => row.callstatus === "ANSWER").length,
         pickupTimes: matched.filter(row => reportDate(row.LegB_Picked_time, offset)).length, verified, saved }));
     }
+    const checkpoint = page === 1 && !progress.hasPage && progress.historical ? history.checkpoint : null;
+    // Resume only when the same member lookup still reports the checkpoint's row count.
+    if (checkpoint && memberOnly && rows.length === pageSize && total === checkpoint.total) {
+      progress.nextPage = checkpoint.lastPage + 1;
+      log.info("CRM IndiaVoice requested replay resumed:", { from: history.day, nextPage: progress.nextPage, total });
+    }
     progress.hasPage = true;
     // The provider returns 25 rows on each complete page. A changing live first page can overlap the next page.
     return (!progress.historical || matched.length > 0) && rows.length >= pageSize && page * pageSize < total;
@@ -182,6 +192,21 @@ function createSync({ post = axios.post, staff = Staff, save = recordReport, env
     }
   }
 
+  async function syncBatch(agents, historical = false) {
+    const results = await Promise.allSettled(agents.map(agent => syncAgent(agent, historical)));
+    for (const result of results) if (result.status === "rejected") {
+      const error = result.reason;
+      const status = error?.response?.status;
+      const code = ["ERR_NETWORK", "ECONNABORTED", "ETIMEDOUT", "ECONNRESET", "ENOTFOUND"].includes(error?.code) ? error.code : null;
+      log.warn("CRM IndiaVoice call history unavailable:", status || "request or report format");
+      if (historical) log.warn("CRM IndiaVoice requested replay unavailable:", { status, code, report: error?.report });
+    }
+  }
+
+  async function syncRegularAgents(agents) {
+    for (let i = 0; i < agents.length; i += 2) await syncBatch(agents.slice(i, i + 2));
+  }
+
   async function tick() {
     if (running || !configured(env)) return;
     running = true;
@@ -192,19 +217,9 @@ function createSync({ post = axios.post, staff = Staff, save = recordReport, env
         agents.filter(agent => lineNumber(agent.crmIndiaVoiceExtension) === history.extension) : [];
       const ids = new Set(agents.map(a => String(a._id)));
       for (const id of state.keys()) if (!ids.has(id)) state.delete(id);
-      for (let i = 0; i < agents.length; i += 2) {
-        const batch = agents.slice(i, i + 2);
-        const results = await Promise.allSettled(batch.map(agent => syncAgent(agent, historyMatches.length === 1 && historyMatches[0] === agent)));
-        for (const [j, result] of results.entries()) if (result.status === "rejected") {
-          const error = result.reason;
-          const status = error?.response?.status;
-          const code = ["ERR_NETWORK", "ECONNABORTED", "ETIMEDOUT", "ECONNRESET", "ENOTFOUND"].includes(error?.code) ? error.code : null;
-          log.warn("CRM IndiaVoice call history unavailable:", status || "request or report format");
-          if (historyMatches.length === 1 && historyMatches[0] === batch[j]) {
-            log.warn("CRM IndiaVoice requested replay unavailable:", { status, code, report: error?.report });
-          }
-        }
-      }
+      const replayAgent = historyMatches.length === 1 ? historyMatches[0] : null;
+      const regular = replayAgent ? agents.filter(agent => agent !== replayAgent) : agents;
+      await Promise.all([syncRegularAgents(regular), replayAgent && syncBatch([replayAgent], true)]);
     } catch {
       log.warn("CRM IndiaVoice agent mappings unavailable");
     } finally {
