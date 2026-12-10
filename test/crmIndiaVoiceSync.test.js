@@ -49,3 +49,29 @@ test("polls mapped numbers, paginates backfill, retries failed writes and shares
   assert.equal(ids.length, 26);
   assert.equal(new Set(ids).size, 26);
 });
+
+test("a scoped replay can recover older calls using the provider-issued extension", async () => {
+  const mainLine = { ...agent, crmIndiaVoiceDeskphone: "6543210", crmIndiaVoiceExtension: "*12345" };
+  const other = { _id: "agent-2", crmIndiaVoiceAgentNumber: "+919876543211", crmIndiaVoiceDeskphone: "34567", crmIndiaVoiceExtension: "*34567" };
+  const env = { BDFX_INDIAVOICE_API_USERNAME: "test", BDFX_INDIAVOICE_API_PASSWORD: "test", BDFX_INDIAVOICE_HISTORY_FROM: "12345:2026-01-20" };
+  const old = { ...row, startdatetime: "2026-01-20 01:30:00", enddatetime: "2026-01-20 01:30:45",
+    LegB_Start_time: "2026-01-20 01:30:03", LegB_Picked_time: "2026-01-20 01:30:15" };
+  const beforeStart = { ...old, sid_id: "9919", startdatetime: "2026-01-20 01:29:59" };
+  const calls = [], warnings = [], info = [];
+  const sync = createSync({ env, now: () => now, staff: { find: () => ({ select: () => ({ lean: () => [mainLine, other] }) }) },
+    log: { info: (...args) => info.push(args), warn: (...args) => warnings.push(args) },
+    post: async (_url, body) => {
+      const line = body.get("deskphone");
+      const page = Number(body.get("current_page"));
+      calls.push([line, page]);
+      if (line === "6543210") return { data: { type: "error", message: "not passed to application logs" } };
+      const result = line === "12345" ? [old, beforeStart, { ...old, sid_id: "9918", member_num: "09876543211" }] :
+        [{ ...old, deskphone: line, member_num: "09876543211", sid_id: "9917" }];
+      return { data: { type: "success", current_page: page, total: result.length, result } };
+    }, save: async (report, _, mapped) => { calls.push(["saved", report.CallSid, mapped._id]); return true; } });
+  await sync.tick();
+  assert.ok(calls.some(([line]) => line === "12345"));
+  assert.deepEqual(calls.filter(([tag]) => tag === "saved"), [["saved", row.sid_id, mainLine._id]]);
+  assert.ok(info.some(([label]) => label.includes("replay completed")));
+  assert.doesNotMatch(JSON.stringify(warnings), /not passed to application logs/);
+});
