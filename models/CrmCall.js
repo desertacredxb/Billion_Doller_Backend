@@ -16,6 +16,7 @@ const schema = new mongoose.Schema({
   followUpAt: Date,
   refillState: { type: String, enum: ["pending", "assigned"] },
   refillAgent: { type: mongoose.Schema.Types.ObjectId, ref: "AdminAccount" },
+  refillDesk: { type: String, enum: ["sri_lanka"] },
   refillLead: { type: mongoose.Schema.Types.ObjectId, ref: "CrmLead" },
   attempted: { type: Boolean, default: false },
   connected: { type: Boolean, default: false },

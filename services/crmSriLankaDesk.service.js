@@ -5,8 +5,8 @@ const { normalizeEmail } = require("../utils/registrationIdentity");
 const Lead = require("../models/CrmLead");
 const Staff = require("../models/AdminAccount");
 const { rememberAgents } = require("./crmContactPrivacy");
-const { activeStaff, asId, CrmError, ensureCrmIndexes, insertNew, staffFilter } = require("./crm.service");
-const { SRI_LANKA, mainDesk } = require("./crmDeskScope");
+const { activeStaff, asId, availableBank, CrmError, ensureCrmIndexes, insertNew, staffFilter } = require("./crm.service");
+const { SRI_LANKA, mainDesk, deskOf } = require("./crmDeskScope");
 
 function sriLankaPhone(value) {
   if (typeof value !== "string" || value.length > 50) return null;
@@ -50,19 +50,20 @@ async function moveToDesk(agentId) {
 }
 
 function newDeskLead(phone, agent, source, at, fields = {}) {
-  return { leadId: "BDFX-" + randomUUID(), phone, crmDesk: SRI_LANKA, assignedTo: agent, source, assignedAt: at, ...fields };
+  return { leadId: "BDFX-" + randomUUID(), phone, crmDesk: SRI_LANKA, assignedTo: agent, source, assignedAt: agent ? at : null, ...fields };
 }
 
 const deskSources = { file: "Sri Lanka · Excel / CSV", whatsapp: "Sri Lanka · WhatsApp" };
 async function importDeskLeads(agentId, rows, source = "file") {
-  if (!Array.isArray(rows) || rows.length < 1 || rows.length > 100) throw new CrmError(400, "Upload up to 100 lead rows per request.");
+  if (!Array.isArray(rows) || rows.length < 1 || rows.length > 1000) throw new CrmError(400, "Upload up to 1,000 Sri Lanka lead rows per request.");
   if (!Object.hasOwn(deskSources, source)) throw new CrmError(400, "Choose a Sri Lanka lead source.");
-  const id = asId(agentId);
-  if (!await Staff.exists({ ...staffFilter, _id: id, crmDesk: SRI_LANKA })) throw new CrmError(409, "Choose an active Sri Lanka desk agent.");
+  const id = agentId === null ? null : asId(agentId);
+  if (id && !await Staff.exists({ ...staffFilter, _id: id, crmDesk: SRI_LANKA })) throw new CrmError(409, "Choose an active Sri Lanka desk agent.");
   const at = new Date();
   const seen = new Set();
   const rejected = [];
   const operations = [];
+  const openPhones = [];
   let repeated = 0;
   for (const [index, row] of rows.entries()) {
     const phone = sriLankaPhone(row?.phone);
@@ -84,18 +85,42 @@ async function importDeskLeads(agentId, rows, source = "file") {
     const name = typeof row.name === "string" ? row.name.trim().slice(0, 150) : "";
     const lastNote = typeof row.note === "string" ? row.note.trim().slice(0, 1500) : "";
     const optedOut = row.doNotCall === true;
+    if (!optedOut) openPhones.push(phone);
     const fields = { name, email: email || "", lastNote, status: optedOut ? "closed" : "new",
       ...(optedOut && { lastOutcome: "do_not_call", assignedTo: null, assignedAt: null }) };
-    operations.push({ updateOne: { filter: { phone },
-      update: { $setOnInsert: newDeskLead(phone, id, deskSources[source], at, fields) }, upsert: true } });
+    operations.push({ updateOne: { filter: { phone }, upsert: true, timestamps: false,
+      update: { $setOnInsert: newDeskLead(phone, id, deskSources[source], at, { ...fields, createdAt: at, updatedAt: at }) } } });
   }
+  // An untouched, unassigned contact in the supplied list can move without replacing its CRM record.
+  // Main-desk assignments, registrations and worked contacts must remain assigned as they are.
+  const { modifiedCount: moved } = openPhones.length ? await Lead.updateMany({
+    ...mainDesk, phone: { $in: openPhones }, assignedTo: null, assignmentPending: { $ne: true },
+    status: "new", lastOutcome: null, followUpAt: null, clientId: null, registrationUserId: null,
+    registeredAt: null, accountOpened: { $ne: true }, "dialRequest.state": { $ne: "pending" },
+  }, { $set: { crmDesk: SRI_LANKA, manualDistributionOnly: false, assignedTo: id, assignedAt: id ? at : null } }) : { modifiedCount: 0 };
   const imported = operations.length ? await insertNew(Lead, operations) : 0;
   const phones = [...seen];
   const [assigned, otherDesk] = phones.length ? await Promise.all([
-    Lead.countDocuments({ leadId: { $in: operations.map(item => item.updateOne.update.$setOnInsert.leadId) }, crmDesk: SRI_LANKA, assignedTo: id }),
+    id ? Lead.countDocuments({ leadId: { $in: operations.map(item => item.updateOne.update.$setOnInsert.leadId) }, crmDesk: SRI_LANKA, assignedTo: id }) : 0,
     Lead.countDocuments({ phone: { $in: phones }, ...mainDesk }),
   ]) : [0, 0];
-  return { imported, assigned, otherDesk, duplicates: repeated + operations.length - imported, rejected };
+  return { imported, moved, assigned: assigned + (id ? moved : 0), otherDesk, duplicates: repeated + operations.length - imported - moved, rejected };
+}
+
+function availableSriLankaLeads() {
+  return Lead.countDocuments({ ...availableBank(SRI_LANKA), lastOutcome: null });
+}
+
+async function dialableVoigerLead(principal, leadId) {
+  if (deskOf(principal) !== SRI_LANKA || !principal.permissions?.includes("crm")) {
+    throw new CrmError(403, "Voiger calling is available to Sri Lanka CRM agents.");
+  }
+  const lead = await Lead.findOne({
+    _id: asId(leadId), crmDesk: SRI_LANKA, assignedTo: asId(principal.id), status: { $ne: "closed" },
+    lastOutcome: { $nin: ["do_not_call", "number_not_in_use"] },
+  }).select("phone").lean();
+  if (!lead) throw new CrmError(404, "No callable Sri Lanka lead is assigned to you with that ID.");
+  return { phone: lead.phone };
 }
 
 async function whatsappDeskLead(agent, value, at) {
@@ -111,4 +136,4 @@ async function whatsappDeskLead(agent, value, at) {
   return lead?.crmDesk === SRI_LANKA && String(lead.assignedTo) === String(agent) ? lead : null;
 }
 
-module.exports = { sriLankaPhone, deskAgents, moveToDesk, importDeskLeads, whatsappDeskLead };
+module.exports = { sriLankaPhone, deskAgents, moveToDesk, importDeskLeads, availableSriLankaLeads, dialableVoigerLead, whatsappDeskLead };
