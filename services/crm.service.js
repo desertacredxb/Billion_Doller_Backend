@@ -14,6 +14,7 @@ const identity = require("../utils/registrationIdentity");
 
 const { target: TARGET, confirmedCounts } = require("./crmConnected.service");
 const { readCallingRoster, callingStaff, resolveAliases, dailyCallingTarget } = require("./crmTargetRoster");
+const { callingCycle, currentSchedule, matchedSchedule, scheduledFraction } = require("./crmCallingSchedule.service");
 const attendance = require("./crmAttendance.service");
 const DAY_MS = 86_400_000;
 const DUBAI_OFFSET = 4 * 3_600_000;
@@ -545,7 +546,11 @@ async function overview(principal, day, scope, requestedDesk) {
   const roster = readCallingRoster();
   const teamTargetsOnly = callerWithTeamReport && roster.targetPolicies[principal.id]?.teamOnly === true;
   const aliases = await resolveAliases(roster.aliases);
-  const eligible = new Map(callingStaff(staff, roster, date.day, aliases).map(agent => [String(agent._id), dailyCallingTarget(agent)]));
+  const schedule = staff.length ? currentSchedule(callingCycle(date.day, true)) : null;
+  const eligible = new Map(callingStaff(staff, roster, date.day, aliases).map(agent => {
+    const fraction = scheduledFraction(matchedSchedule(agent, schedule?.employees), date.day);
+    return [String(agent._id), dailyCallingTarget(agent) * (fraction ?? 1)];
+  }));
   const ids = staff.map(agent => agent._id);
   const [stats, bank, pending, followUps, shifts, bankAgents] = await Promise.all([
     progress(staff, date, new Date(), aliases, desk),

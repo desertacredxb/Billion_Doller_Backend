@@ -3,6 +3,7 @@ const Account = require("../models/account.model");
 const { normalizePhone } = require("../utils/registrationIdentity");
 const { isUae } = require("../utils/veriffPolicy");
 const { syncRegisteredLeads, reconcileAttemptedLeads } = require("./crm.service");
+const { refreshToday: refreshCallingSchedule } = require("./crmCallingSchedule.service");
 
 const { distributeWithRefills } = require("./crmOutcomeRefill.service");
 
@@ -79,8 +80,12 @@ function createIntake({ users = User, accounts = Account, save = syncRegisteredL
   }
 
   function start() {
-    void tick();
-    const timer = setInterval(tick, INTERVAL_MS);
+    const refresh = () => {
+      void tick();
+      void refreshCallingSchedule();
+    };
+    refresh();
+    const timer = setInterval(refresh, INTERVAL_MS);
     timer.unref();
     return timer;
   }

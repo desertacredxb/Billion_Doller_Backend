@@ -278,6 +278,41 @@ test("a calling team leader receives member metrics and keeps only their own hea
   assert.deepEqual(report.agents.map(a => a.id), [leader]);
 });
 
+test("live desk calling cards apply HR days off and half days to each quota", async t => {
+  const { overview } = require("../services/crm.service");
+  const { callingCycle, readSchedule } = require("../services/crmCallingSchedule.service");
+  const Staff = require("../models/AdminAccount");
+  const Lead = require("../models/CrmLead");
+  const Call = require("../models/CrmCall");
+  const attendance = require("../services/crmAttendance.service");
+  const date = "2026-12-12";
+  const staff = [
+    { _id: "000000000000000000000021", fullName: "Caller on leave", crmDesk: "sri_lanka" },
+    { _id: "000000000000000000000022", fullName: "Half-day caller", crmDesk: "sri_lanka", crmTargets: { dailyCalls: 100 } },
+  ];
+  const oldToken = process.env.BDFX_N8N_BUSINESS_REPORT_TOKEN;
+  process.env.BDFX_N8N_BUSINESS_REPORT_TOKEN = "fixture";
+  t.after(() => {
+    if (oldToken === undefined) delete process.env.BDFX_N8N_BUSINESS_REPORT_TOKEN;
+    else process.env.BDFX_N8N_BUSINESS_REPORT_TOKEN = oldToken;
+  });
+  const window = callingCycle(date, true);
+  t.mock.method(global, "fetch", async () => ({ ok: true, json: async () => ({ ...window,
+    employees: staff.map((agent, index) => ({ crmId: agent._id, scheduledDays: 25, scheduledToDate: 9, workdays: { [date]: index * 0.5 } })),
+  }) }));
+  t.mock.method(Staff, "find", filter => {
+    assert.equal(filter.crmDesk, "sri_lanka");
+    return { select() { return this; }, sort() { return this; }, lean: async () => staff };
+  });
+  t.mock.method(Lead, "aggregate", async pipeline => pipeline.at(-1).$facet ? [{ stock: [], remarks: [], registrations: [] }] : []);
+  t.mock.method(Lead, "countDocuments", async () => 0);
+  t.mock.method(Call, "aggregate", async () => []);
+  t.mock.method(attendance, "report", async () => new Map());
+  await readSchedule(window);
+  const report = await overview({ adminRole: "owner", permissions: [] }, date, undefined, "sri_lanka");
+  assert.deepEqual(report.agents.map(agent => agent.callTarget), [0, 50]);
+});
+
 test("calling period totals cross Dubai month boundaries and an agent sees their own counts", async t => {
   const { callingPeriod } = require("../services/crmCallingPeriod.service");
   const { permissionForRequest } = require("../services/adminPolicy");
