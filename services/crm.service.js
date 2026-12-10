@@ -33,6 +33,9 @@ const awaitingRemarkFilter = { status: "worked", lastOutcome: { $in: [null, ""] 
 const savedRemarkFilter = { lastOutcome: { $type: "string", $ne: "" } };
 const registeredLeadFilter = { registeredAt: { $type: "date" } };
 const bankFilter = { ...unassignedFilter, ...mainDesk, manualDistributionOnly: { $ne: true } };
+function availableBank(desk) {
+  return desk === SRI_LANKA ? { ...unassignedFilter, ...deskFilter(desk), manualDistributionOnly: { $ne: true } } : bankFilter;
+}
 const objectIdPattern = /^[a-f\d]{24}$/i;
 const requestIdPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const indexReadiness = new WeakMap();
@@ -431,10 +434,11 @@ function planAssignments(staff, stats, available) {
   return available.slice(0, empty.length).map((lead, i) => ({ lead: lead._id, agent: empty[i]._id }));
 }
 
-async function distribute() {
+async function distribute(desk = null) {
   const now = new Date();
   const token = randomUUID();
-  const lock = { _id: "leads" };
+  const isSriLanka = desk === SRI_LANKA;
+  const lock = { _id: isSriLanka ? "sri-lanka-leads" : "leads" };
   try {
     await AssignmentLock.updateOne({ ...lock, expiresAt: { $lte: now } },
       { $set: { token, expiresAt: new Date(+now + 60_000) } }, { upsert: true });
@@ -443,10 +447,10 @@ async function distribute() {
     throw error;
   }
   try {
-    const staff = await activeStaff(true);
+    const staff = isSriLanka ? await activeStaff(false, desk) : await activeStaff(true);
     if (!staff.length) return { assigned: 0 };
     const keys = staffKeys(staff);
-    const aliasUpdates = [...keys].flatMap(([key, agent]) => agent ? [{
+    const aliasUpdates = isSriLanka ? [] : [...keys].flatMap(([key, agent]) => agent ? [{
       updateMany: {
         filter: { ...mainDesk, assignedTo: null, assignmentPending: true, originalAgent: key, ...contactable },
         update: [{ $set: { assignedTo: agent._id, assignmentPending: false, assignedAt: { $ifNull: ["$assignedAt", now] } } }],
@@ -454,17 +458,18 @@ async function distribute() {
     }] : []);
     const credited = aliasUpdates.length ? (await Lead.bulkWrite(aliasUpdates, { ordered: false })).modifiedCount : 0;
     const stock = await Lead.aggregate([
-      { $match: { assignedTo: { $in: staff.map(agent => agent._id) }, ...unworkedFilter, lastOutcome: null } },
+      { $match: { ...deskFilter(desk), assignedTo: { $in: staff.map(agent => agent._id) }, ...unworkedFilter, lastOutcome: null } },
       { $group: { _id: "$assignedTo", ready: { $sum: 1 } } },
     ]);
     const stats = new Map(stock.map(row => [String(row._id), row]));
     const capacity = staff.filter(agent => !stats.has(String(agent._id))).length;
     if (!capacity) return { assigned: credited };
-    const available = await Lead.find(bankFilter).sort({ registeredAt: -1, createdAt: 1, _id: 1 }).limit(capacity).select("_id").lean();
+    const bank = availableBank(desk);
+    const available = await Lead.find(bank).sort({ registeredAt: -1, createdAt: 1, _id: 1 }).limit(capacity).select("_id").lean();
     const plan = planAssignments(staff, stats, available);
     if (!plan.length) return { assigned: credited };
     const result = await Lead.bulkWrite(plan.map(({ lead, agent }) => ({
-      updateOne: { filter: { ...bankFilter, _id: lead }, update: { $set: { assignedTo: agent, assignedAt: now } } },
+      updateOne: { filter: { ...bank, _id: lead }, update: { $set: { assignedTo: agent, assignedAt: now } } },
     })), { ordered: false });
     return { assigned: credited + result.modifiedCount };
   } finally {
@@ -786,7 +791,7 @@ async function recordOutcome(principal, leadId, body, session) {
   }
   const scope = outcome === "do_not_call" && principal.adminRole === "owner" ? {} :
     { ...deskFilter(deskOf(principal)), assignedTo: agent };
-  const current = await Lead.findOne({ _id: id, ...scope }, null, { session }).select("lastOutcome assignedTo").lean();
+  const current = await Lead.findOne({ _id: id, ...scope }, null, { session }).select("lastOutcome assignedTo crmDesk").lean();
   if (!current) throw new CrmError(404, "Assigned lead not found.");
   if (current.lastOutcome === "do_not_call" && outcome !== "do_not_call") {
     throw new CrmError(409, "This lead is marked Do not call.");
@@ -797,7 +802,8 @@ async function recordOutcome(principal, leadId, body, session) {
   const key = "outcome:" + body.requestId;
   const recipient = principal.adminRole === "owner" ? current.assignedTo : agent;
   const fields = { kind: "outcome", agent, lead: id, occurredAt: new Date(), outcome, note: clean(body.note, 1500), followUpAt,
-    ...(recipient && deskOf(principal) !== SRI_LANKA ? { refillState: "pending", refillAgent: recipient } : {}) };
+    ...(recipient ? { refillState: "pending", refillAgent: recipient,
+      ...(current.crmDesk === SRI_LANKA && { refillDesk: SRI_LANKA }) } : {}) };
   if (REMINDER_OUTCOMES.has(outcome) && followUpAt <= fields.occurredAt &&
       !await Call.exists({ eventKey: key, lead: id, agent, followUpAt, outcome })) {
     throw new CrmError(400, "Choose a future callback time in Dubai.");
@@ -828,5 +834,5 @@ async function history(principal, id, scope, desk) {
   return Call.find({ lead: lead._id }).select("kind occurredAt outcome note followUpAt attempted connected talkSeconds hashmiExportStatus").sort({ occurredAt: -1 }).limit(50).lean();
 }
 
-module.exports = { transferableLead, activeStaff, unassignedFilter, bankFilter, formatLead, TARGET, CrmError, staffFilter, hashmiAgentPattern, contactable, asId, assertRequestId, dubaiDay, staffScope, pageNumber, searchFilter, ensureCrmIndexes, insertNew, importLeads, importOutcomes, syncRegisteredLeads,
+module.exports = { transferableLead, activeStaff, unassignedFilter, bankFilter, availableBank, formatLead, TARGET, CrmError, staffFilter, hashmiAgentPattern, contactable, asId, assertRequestId, dubaiDay, staffScope, pageNumber, searchFilter, ensureCrmIndexes, insertNew, importLeads, importOutcomes, syncRegisteredLeads,
   reconcileAttemptedLeads, distribute, overview, dataBankCounts, followUpReport, listLeads, listClients, renameLead, setLeadEmail, transferLead, setReminder, importLeadEmails, assignedLeadByPhone, recordOutcome, history, planAssignments };
