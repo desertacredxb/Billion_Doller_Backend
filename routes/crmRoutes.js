@@ -16,8 +16,10 @@ const { callingPeriod } = require("../services/crmCallingPeriod.service");
 const { salesTargets } = require("../services/crmSalesTargets.service");
 const ibWallet = require("../services/crmIbWallet.service");
 const batches = require("../services/crmDistribution.service");
+const sriLanka = require("../services/crmSriLankaDesk.service");
+const { SRI_LANKA, deskOf } = require("../services/crmDeskScope");
 const { canManageLeadData } = require("../services/adminPolicy");
-const leadDataAccess = (req, res, next) => canManageLeadData(req.principal) ? next() : res.sendStatus(403);
+const leadDataAccess = (req, res, next) => deskOf(req.principal) !== SRI_LANKA && canManageLeadData(req.principal) ? next() : res.sendStatus(403);
 const router = express.Router();
 const assistant = createCrmAssistant();
 const uploadQuestion = multer({ storage: multer.memoryStorage(), limits: { fileSize: AUDIO_LIMIT, files: 1, fields: 0 } }).single("audio");
@@ -73,7 +75,29 @@ router.get("/leads", run(async (req, res) => {
   const read = req.query.view === "clients" ? crm.listClients : crm.listLeads;
   res.set("Cache-Control", "no-store").json(await read(req.principal, req.query));
 }));
-router.get("/leads/:id/history", run(async (req, res) => res.json(await crm.history(req.principal, req.params.id, req.query.scope))));
+router.get("/leads/:id/history", run(async (req, res) => res.json(await crm.history(req.principal, req.params.id, req.query.scope, req.query.desk))));
+
+router.get("/sri-lanka", access.owner, run(async (req, res) => {
+  const [agents, leads] = await Promise.all([
+    sriLanka.deskAgents(),
+    crm.listLeads(req.principal, { desk: SRI_LANKA, page: req.query.page, search: req.query.search }),
+  ]);
+  res.json({ agents, leads });
+}));
+
+router.put("/sri-lanka/agents/:id", access.owner, run(async (req, res) => {
+  const result = await sriLanka.moveToDesk(req.params.id);
+  req.auditEvent = "crm:sri-lanka-desk-assigned";
+  req.auditDetails = { agent: req.params.id, released: result.released };
+  res.json(result);
+}));
+
+router.post("/sri-lanka/import", access.owner, run(async (req, res) => {
+  const result = await sriLanka.importDeskLeads(req.body?.agent, req.body?.rows, req.body?.source);
+  req.auditEvent = "crm:sri-lanka-leads-imported";
+  req.auditDetails = { agent: req.body?.agent, imported: result.imported, duplicates: result.duplicates, otherDesk: result.otherDesk };
+  res.json(result);
+}));
 
 router.patch("/leads/:id/name", run(async (req, res) => {
   const result = await crm.renameLead(req.principal, req.params.id, req.body?.name);
@@ -165,6 +189,7 @@ router.post("/distributions", leadDataAccess, run(async (req, res) => {
   res.json(result);
 }));
 router.post("/distribute", run(async (req, res) => {
+  if (deskOf(req.principal) === SRI_LANKA) return res.json({ ready: true });
   const result = await refills.distributeWithRefills();
   res.json(canManageLeadData(req.principal) ? result : { ready: true });
 }));
@@ -201,7 +226,7 @@ router.patch("/team/:id/9ance", access.crmStaff, run(async (req, res) => {
   res.json({ saved: true });
 }));
 const { canAssignCrm } = require("../services/adminPolicy");
-const assignmentAccess = (req, res, next) => canAssignCrm(req.principal) ? next() : res.sendStatus(403);
+const assignmentAccess = (req, res, next) => deskOf(req.principal) !== SRI_LANKA && canAssignCrm(req.principal) ? next() : res.sendStatus(403);
 router.get("/lead-assignments", assignmentAccess, run(async (req, res) => res.json(await clientAssignments.listLeads(req.query))));
 router.get("/client-assignments", assignmentAccess, run(async (req, res) => res.json(await clientAssignments.options(req.query.ids))));
 router.get("/my-assigned-users", run(async (req, res) => res.json(await clientAssignments.mine(req.principal, req.query))));

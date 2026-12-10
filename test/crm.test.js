@@ -82,7 +82,10 @@ test("CRM routes use their own permission and an agent's assignment is enforced 
   const own = "64a18b33dd4fb15a2b01c001";
   assert.equal(permissionForRequest({ originalUrl: "/api/crm/leads?agent=other" }), "crm");
   assert.equal(String(staffScope({ id: own, adminRole: "manager" }).assignedTo), own);
-  assert.deepEqual(staffScope({ adminRole: "owner" }), {});
+  assert.deepEqual(staffScope({ adminRole: "owner" }), { crmDesk: { $ne: "sri_lanka" } });
+  assert.deepEqual(staffScope({ adminRole: "owner" }, undefined, "sri_lanka"), { crmDesk: "sri_lanka" });
+  assert.deepEqual(staffScope({ id: own, adminRole: "manager" }, undefined, "sri_lanka").crmDesk, { $ne: "sri_lanka" });
+  assert.equal(staffScope({ id: own, adminRole: "manager", crmDesk: "sri_lanka" }).crmDesk, "sri_lanka");
   assert.equal(dubaiDay("2026-11-11").start.toISOString(), "2026-11-10T20:00:00.000Z");
   assert.throws(() => dubaiDay("2026-02-30"), /valid Dubai date/);
 });

@@ -2,6 +2,7 @@ const { formerAgents, rememberAgents, invalidateAgents } = require("./crmContact
 const { createHash, randomUUID } = require("node:crypto");
 const mongoose = require("mongoose");
 const { canAssignCrm } = require("./adminPolicy");
+const { SRI_LANKA, mainDesk, deskOf, deskFilter } = require("./crmDeskScope");
 const Lead = require("../models/CrmLead");
 const Call = require("../models/CrmCall");
 const AssignmentLock = require("../models/CrmAssignmentLock");
@@ -31,7 +32,7 @@ const pendingCallFilter = { ...unworkedFilter, assignedTo: { $ne: null }, lastOu
 const awaitingRemarkFilter = { status: "worked", lastOutcome: { $in: [null, ""] } };
 const savedRemarkFilter = { lastOutcome: { $type: "string", $ne: "" } };
 const registeredLeadFilter = { registeredAt: { $type: "date" } };
-const bankFilter = { ...unassignedFilter, manualDistributionOnly: { $ne: true } };
+const bankFilter = { ...unassignedFilter, ...mainDesk, manualDistributionOnly: { $ne: true } };
 const objectIdPattern = /^[a-f\d]{24}$/i;
 const requestIdPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const indexReadiness = new WeakMap();
@@ -66,11 +67,13 @@ function dubaiDay(date, now = new Date()) {
   return { day, start, end: new Date(+start + DAY_MS) };
 }
 
-function staffScope(principal, scope) {
-  return canViewTeam(principal, scope) ? {} : { assignedTo: asId(principal.id) };
+function staffScope(principal, scope, requestedDesk) {
+  return { ...deskFilter(deskOf(principal, requestedDesk)),
+    ...(canViewTeam(principal, scope) ? {} : { assignedTo: asId(principal.id) }) };
 }
 
 function canViewTeam(principal, scope) {
+  if (principal.adminRole !== "owner" && deskOf(principal) === SRI_LANKA) return false;
   if (scope === "team" && principal.adminRole === "manager" && principal.permissions?.includes("crm") &&
       principal.permissions.includes("crm_data_bank")) return true;
   return principal.adminRole === "owner" || (principal.permissions?.includes("crm_view") && !principal.permissions.includes("crm"));
@@ -84,12 +87,13 @@ function pageNumber(value) {
   return Math.min(1_000_000, Math.max(1, Number.parseInt(value, 10) || 1));
 }
 
-function activeStaff(mappedOnly = false) {
+function activeStaff(mappedOnly = false, desk) {
   const eligible = indiaVoiceConfigured()
     ? { crmIndiaVoiceDeskphone: { $type: "string", $gt: "" }, crmIndiaVoiceAgentNumber: { $type: "string", $gt: "" } }
     : { _id: { $in: [] } };
-  const filter = mappedOnly ? { ...staffFilter, ...eligible } : staffFilter;
-  return Staff.find(filter).select("_id fullName email permissions archivedAt crmTargets crmIndiaVoiceDeskphone crmIndiaVoiceAgentNumber crmIndiaVoiceSipUser crmIndiaVoiceExtension").sort({ fullName: 1, _id: 1 }).lean();
+  const filter = mappedOnly ? { ...staffFilter, ...mainDesk, ...eligible } :
+    desk === undefined ? staffFilter : { ...staffFilter, ...deskFilter(desk) };
+  return Staff.find(filter).select("_id fullName email permissions archivedAt crmDesk crmTargets crmIndiaVoiceDeskphone crmIndiaVoiceAgentNumber crmIndiaVoiceSipUser crmIndiaVoiceExtension").sort({ fullName: 1, _id: 1 }).lean();
 }
 
 function staffKeys(staff) {
@@ -168,12 +172,12 @@ async function syncRegisteredLeads(registrations) {
   return inserted;
 }
 
-async function fillMissingLeadEmails(rows) {
+async function fillMissingLeadEmails(rows, scope = {}) {
   const updates = rows.flatMap(({ phone, email, registrationUserId }) => {
     const valid = identity.normalizeEmail(email);
     if (!valid) return [];
     return [{ updateOne: {
-      filter: { phone, email: { $in: [null, ""] }, ...(registrationUserId ? { registrationUserId } : {}) },
+      filter: { phone, ...scope, email: { $in: [null, ""] }, ...(registrationUserId ? { registrationUserId } : {}) },
       update: { $set: { email: valid } },
     } }];
   });
@@ -197,7 +201,7 @@ async function importLeadEmails(rows) {
     } else emails.set(phone, email);
   }
   for (const phone of conflicts) emails.delete(phone);
-  const emailsAdded = await fillMissingLeadEmails(Array.from(emails, ([phone, email]) => ({ phone, email })));
+  const emailsAdded = await fillMissingLeadEmails(Array.from(emails, ([phone, email]) => ({ phone, email })), mainDesk);
   return { emailsAdded, rejected };
 }
 
@@ -281,7 +285,7 @@ async function importLeads(rows, reserve = false, { preserveSource = false } = {
   }
   if (!operations.length) return { imported: 0, duplicates, rejected };
   const imported = await insertNew(Lead, operations);
-  const emailsAdded = await fillMissingLeadEmails(Array.from(importEmails, ([phone, email]) => ({ phone, email })));
+  const emailsAdded = await fillMissingLeadEmails(Array.from(importEmails, ([phone, email]) => ({ phone, email })), mainDesk);
   return { imported, duplicates: duplicates + operations.length - imported, rejected, ...(emailsAdded ? { emailsAdded } : {}) };
 }
 
@@ -312,7 +316,7 @@ async function importOutcomes(rows) {
   }
   const [staff, matched] = await Promise.all([
     activeStaff(),
-    Lead.find({ leadId: { $in: rows.map(row => clean(row?.leadId, 100)) } }).select("_id leadId").lean(),
+    Lead.find({ ...mainDesk, leadId: { $in: rows.map(row => clean(row?.leadId, 100)) } }).select("_id leadId").lean(),
   ]);
   const names = staffKeys(staff);
   const leads = new Map(matched.map(lead => [lead.leadId, lead._id]));
@@ -413,8 +417,8 @@ async function progress(staff, date, now = new Date(), aliases = []) {
     const key = String(agent._id);
     const { verified = 0, kinds = [], logged = 0, talkSeconds = 0, lastActivityAt = null } = byCall.get(key) || {};
     const { unique = 0, repeats = 0, unresolved = 0 } = byPickup.get(key) || {};
-    const dialer = "9ance";
-    const dialerMapped = Boolean(indiaVoiceConfigured() && agent.crmIndiaVoiceDeskphone && agent.crmIndiaVoiceAgentNumber);
+    const dialer = agent.crmDesk === SRI_LANKA ? "external" : "9ance";
+    const dialerMapped = dialer === "9ance" && Boolean(indiaVoiceConfigured() && agent.crmIndiaVoiceDeskphone && agent.crmIndiaVoiceAgentNumber);
     const providerReported = kinds.includes("indiavoice");
     return [key, { ready: byQueue.get(key) || 0, verified, connected: unique + repeats + unresolved,
       uniqueConnected: unique, logged, talkSeconds, lastActivityAt, dialer, dialerMapped, providerReported }];
@@ -444,7 +448,7 @@ async function distribute() {
     const keys = staffKeys(staff);
     const aliasUpdates = [...keys].flatMap(([key, agent]) => agent ? [{
       updateMany: {
-        filter: { assignedTo: null, assignmentPending: true, originalAgent: key, ...contactable },
+        filter: { ...mainDesk, assignedTo: null, assignmentPending: true, originalAgent: key, ...contactable },
         update: [{ $set: { assignedTo: agent._id, assignmentPending: false, assignedAt: { $ifNull: ["$assignedAt", now] } } }],
       },
     }] : []);
@@ -468,14 +472,13 @@ async function distribute() {
   }
 }
 
-async function dataBankCounts(assignedTo = null, session) {
+async function dataBankCounts(assignedTo = null, session, desk = null) {
   const facets = {
     remarks: [{ $group: { _id: { $ifNull: ["$lastOutcome", ""] }, count: { $sum: 1 } } }],
     registrations: [{ $match: registeredLeadFilter }, { $count: "count" }],
   };
-  const pipeline = [];
+  const pipeline = [{ $match: { ...deskFilter(desk), ...(assignedTo ? { assignedTo } : {}) } }];
   if (assignedTo) {
-    pipeline.push({ $match: { assignedTo } });
     facets.awaitingRemark = [{ $match: awaitingRemarkFilter }, { $count: "count" }];
     facets.pendingCalls = [{ $match: pendingCallFilter }, { $count: "count" }];
   } else {
@@ -505,12 +508,13 @@ async function dataBankCounts(assignedTo = null, session) {
 async function overview(principal, day, scope) {
   const date = dubaiDay(day);
   const owner = principal.adminRole === "owner";
-  const team = canViewTeam(principal) || (principal.permissions?.includes("crm_team") && !principal.permissions.includes("crm"));
+  const desk = deskOf(principal);
+  const team = canViewTeam(principal) || (desk !== SRI_LANKA && principal.permissions?.includes("crm_team") && !principal.permissions.includes("crm"));
   const teamBank = team || canViewTeam(principal, scope);
-  const callerWithTeamReport = principal.adminRole === "manager" && principal.permissions?.includes("crm") && principal.permissions.includes("crm_team");
+  const callerWithTeamReport = desk !== SRI_LANKA && principal.adminRole === "manager" && principal.permissions?.includes("crm") && principal.permissions.includes("crm_team");
   const teamMetrics = team || callerWithTeamReport;
-  const staff = teamMetrics ? await activeStaff() : await Staff.find(staffFilter).where("_id").equals(principal.id)
-    .select("_id fullName email permissions archivedAt crmTargets crmIndiaVoiceDeskphone crmIndiaVoiceAgentNumber crmIndiaVoiceSipUser crmIndiaVoiceExtension").lean();
+  const staff = teamMetrics ? await activeStaff(false, desk) : await Staff.find({ ...staffFilter, ...deskFilter(desk), _id: principal.id })
+    .select("_id fullName email permissions archivedAt crmDesk crmTargets crmIndiaVoiceDeskphone crmIndiaVoiceAgentNumber crmIndiaVoiceSipUser crmIndiaVoiceExtension").lean();
   const roster = readCallingRoster();
   const teamTargetsOnly = callerWithTeamReport && roster.targetPolicies[principal.id]?.teamOnly === true;
   const aliases = await resolveAliases(roster.aliases);
@@ -518,11 +522,11 @@ async function overview(principal, day, scope) {
   const ids = staff.map(agent => agent._id);
   const [stats, bank, pending, followUps, shifts, bankAgents] = await Promise.all([
     progress(staff, date, new Date(), aliases),
-    dataBankCounts(teamBank ? null : asId(principal.id)),
-    teamBank ? Lead.countDocuments({ assignmentPending: true, ...contactable }) : null,
+    dataBankCounts(teamBank ? null : asId(principal.id), undefined, desk),
+    teamBank ? Lead.countDocuments({ ...deskFilter(desk), assignmentPending: true, ...contactable }) : null,
     teamMetrics ? countFollowUps(ids, date, new Date()) : [],
     attendance.report(ids, date),
-    teamBank && !teamMetrics ? Staff.find(staffFilter).select("_id fullName email").sort({ fullName: 1, _id: 1 }).lean() : null,
+    teamBank && !teamMetrics ? Staff.find({ ...staffFilter, ...deskFilter(desk) }).select("_id fullName email").sort({ fullName: 1, _id: 1 }).lean() : null,
   ]);
   const due = new Map(followUps.map(row => [String(row._id), row]));
   const reportRow = agent => ({
@@ -539,6 +543,7 @@ async function overview(principal, day, scope) {
     day: date.day,
     target: TARGET,
     owner,
+    ...(desk && { desk }),
     bank: bank?.autoAvailable ?? null,
     dataBank: teamBank ? bank : null,
     myDataBank: teamBank ? null : bank,
@@ -590,7 +595,7 @@ function searchFilter(value, fields = ["contactName", "name", "registrationName"
 }
 
 function leadFilter(principal, query) {
-  const scope = staffScope(principal, query.scope);
+  const scope = staffScope(principal, query.scope, query.desk);
   if (canViewTeam(principal, query.scope) && query.agent) scope.assignedTo = asId(query.agent);
   return { $and: [scope, searchFilter(query.search)] };
 }
@@ -709,7 +714,7 @@ async function listClients(principal, query) {
 async function renameLead(principal, leadId, value) {
   const name = typeof value === "string" ? value.trim() : "";
   if (!name || name.length > 150) throw new CrmError(400, "Enter a lead name of 1 to 150 characters.");
-  const scope = principal.adminRole === "owner" ? {} : { assignedTo: asId(principal.id) };
+  const scope = principal.adminRole === "owner" ? {} : { ...deskFilter(deskOf(principal)), assignedTo: asId(principal.id) };
   const result = await Lead.updateOne({ _id: asId(leadId), ...scope }, { $set: { contactName: name } }, { runValidators: true });
   if (!result.matchedCount) throw new CrmError(404, "Lead not found.");
   return { name };
@@ -718,7 +723,7 @@ async function renameLead(principal, leadId, value) {
 async function assignedLeadByPhone(principal, value) {
   const phone = identity.normalizePhone(clean(value, 50));
   if (!phone) throw new CrmError(400, "Enter a valid phone number with country code.");
-  const lead = await Lead.findOne({ phone, assignedTo: asId(principal.id) }).select("_id").lean();
+  const lead = await Lead.findOne({ ...deskFilter(deskOf(principal)), phone, assignedTo: asId(principal.id) }).select("_id").lean();
   if (!lead) throw new CrmError(404, "This phone number is not assigned to you in CRM.");
   return String(lead._id);
 }
@@ -726,7 +731,7 @@ async function assignedLeadByPhone(principal, value) {
 async function setLeadEmail(principal, leadId, value) {
   const email = identity.normalizeEmail(value);
   if (!email) throw new CrmError(400, "Enter a valid lead email address.");
-  const scope = principal.adminRole === "owner" ? {} : { assignedTo: asId(principal.id) };
+  const scope = principal.adminRole === "owner" ? {} : { ...deskFilter(deskOf(principal)), assignedTo: asId(principal.id) };
   const result = await Lead.updateOne({ _id: asId(leadId), ...scope }, { $set: { email } }, { runValidators: true });
   if (!result.matchedCount) throw new CrmError(404, "Lead not found.");
   return { email };
@@ -741,7 +746,7 @@ async function transferLead(principal, leadId, body, now = new Date(), session =
   const eligible = await activeStaff(true);
   if (!eligible.some(staff => String(staff._id) === String(agent))) throw new CrmError(400, "Choose an active agent with a mapped dialer.");
   const former = formerAgents([previous], agent);
-  const available = { _id: id, ...transferableLead };
+  const available = { ...mainDesk, _id: id, ...transferableLead };
   const updated = await Lead.updateOne({ ...available, assignedTo: previous,
     $or: [{ "dialRequest.state": { $ne: "pending" } }, { "dialRequest.startedAt": { $lt: new Date(+now - 45000) } }] },
     { $set: { assignedTo: agent, assignedAt: now, assignmentPending: false }, ...rememberAgents(former), $unset: { dialRequest: "" } }, { session });
@@ -757,7 +762,7 @@ async function setReminder(principal, leadId, body, now = new Date()) {
   if (!followUpAt || followUpAt <= now) throw new CrmError(400, "Choose a future reminder time.");
   const previous = body?.previous == null ? null : parseTime(body.previous);
   if (body?.previous != null && !previous) throw new CrmError(400, "Invalid previous reminder.");
-  const scope = { _id: asId(leadId), assignedTo: asId(principal.id), status: { $ne: "closed" },
+  const scope = { ...deskFilter(deskOf(principal)), _id: asId(leadId), assignedTo: asId(principal.id), status: { $ne: "closed" },
     lastOutcome: { $nin: ["do_not_call", "number_not_in_use"] } };
   const result = await Lead.updateOne({ ...scope, followUpAt: previous },
     { $set: { status: "follow_up", followUpAt, reminderSetAt: now } });
@@ -779,7 +784,8 @@ async function recordOutcome(principal, leadId, body, session) {
   if (rawCallback && (!followUpAt || CLOSED.has(outcome))) {
     throw new CrmError(400, "Choose a callback date for an open lead.");
   }
-  const scope = outcome === "do_not_call" && principal.adminRole === "owner" ? {} : { assignedTo: agent };
+  const scope = outcome === "do_not_call" && principal.adminRole === "owner" ? {} :
+    { ...deskFilter(deskOf(principal)), assignedTo: agent };
   const current = await Lead.findOne({ _id: id, ...scope }, null, { session }).select("lastOutcome assignedTo").lean();
   if (!current) throw new CrmError(404, "Assigned lead not found.");
   if (current.lastOutcome === "do_not_call" && outcome !== "do_not_call") {
@@ -791,7 +797,7 @@ async function recordOutcome(principal, leadId, body, session) {
   const key = "outcome:" + body.requestId;
   const recipient = principal.adminRole === "owner" ? current.assignedTo : agent;
   const fields = { kind: "outcome", agent, lead: id, occurredAt: new Date(), outcome, note: clean(body.note, 1500), followUpAt,
-    ...(recipient ? { refillState: "pending", refillAgent: recipient } : {}) };
+    ...(recipient && deskOf(principal) !== SRI_LANKA ? { refillState: "pending", refillAgent: recipient } : {}) };
   if (REMINDER_OUTCOMES.has(outcome) && followUpAt <= fields.occurredAt &&
       !await Call.exists({ eventKey: key, lead: id, agent, followUpAt, outcome })) {
     throw new CrmError(400, "Choose a future callback time in Dubai.");
@@ -816,11 +822,11 @@ async function recordOutcome(principal, leadId, body, session) {
   return { saved: true, status: leadUpdate.update.$set.status };
 }
 
-async function history(principal, id, scope) {
-  const lead = await Lead.findOne({ _id: asId(id), ...staffScope(principal, scope) }).select("_id").lean();
+async function history(principal, id, scope, desk) {
+  const lead = await Lead.findOne({ _id: asId(id), ...staffScope(principal, scope, desk) }).select("_id").lean();
   if (!lead) throw new CrmError(404, "Lead not found.");
   return Call.find({ lead: lead._id }).select("kind occurredAt outcome note followUpAt attempted connected talkSeconds hashmiExportStatus").sort({ occurredAt: -1 }).limit(50).lean();
 }
 
-module.exports = { transferableLead, activeStaff, unassignedFilter, bankFilter, formatLead, TARGET, CrmError, staffFilter, hashmiAgentPattern, contactable, asId, assertRequestId, dubaiDay, staffScope, pageNumber, searchFilter, ensureCrmIndexes, importLeads, importOutcomes, syncRegisteredLeads,
+module.exports = { transferableLead, activeStaff, unassignedFilter, bankFilter, formatLead, TARGET, CrmError, staffFilter, hashmiAgentPattern, contactable, asId, assertRequestId, dubaiDay, staffScope, pageNumber, searchFilter, ensureCrmIndexes, insertNew, importLeads, importOutcomes, syncRegisteredLeads,
   reconcileAttemptedLeads, distribute, overview, dataBankCounts, followUpReport, listLeads, listClients, renameLead, setLeadEmail, transferLead, setReminder, importLeadEmails, assignedLeadByPhone, recordOutcome, history, planAssignments };

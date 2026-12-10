@@ -7,6 +7,7 @@ const schema = new mongoose.Schema({
   contactName: { type: String, maxlength: 150 },
   email: { type: String, default: "", maxlength: 254 },
   source: { type: String, default: "Upload", maxlength: 4096 },
+  crmDesk: { type: String, enum: ["sri_lanka"] },
   originalAgent: { type: String, default: "", maxlength: 254 },
   manualDistributionOnly: Boolean,
   assignmentPending: { type: Boolean, default: false },
@@ -36,6 +37,7 @@ const schema = new mongoose.Schema({
 }, { timestamps: true });
 
 schema.index({ assignedTo: 1, status: 1, followUpAt: 1, createdAt: 1 });
+schema.index({ crmDesk: 1, assignedTo: 1, status: 1 });
 schema.index({ assignmentPending: 1, assignedTo: 1, status: 1, createdAt: 1 });
 schema.index({ assignmentPending: 1, assignedTo: 1, status: 1, registeredAt: -1, createdAt: 1, _id: 1 });
 

@@ -2,8 +2,9 @@ const mongoose = require("mongoose");
 const Lead = require("../models/CrmLead");
 const Distribution = require("../models/CrmDistribution");
 const { asId, assertRequestId, CrmError, unassignedFilter, activeStaff } = require("./crm.service");
+const { mainDesk } = require("./crmDeskScope");
 
-const available = { ...unassignedFilter, lastOutcome: null };
+const available = { ...unassignedFilter, ...mainDesk, lastOutcome: null };
 const limits = Object.freeze({ perAgent: 1000, total: 20_000 });
 
 async function sources() {
