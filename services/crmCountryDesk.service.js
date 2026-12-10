@@ -95,18 +95,29 @@ async function importDeskLeads(desk, agentId, rows, source = "file") {
   }
   // An untouched, unassigned contact in the supplied list can move without replacing its CRM record.
   // Main-desk assignments, registrations and worked contacts must remain assigned as they are.
-  const { modifiedCount: moved } = openPhones.length ? await Lead.updateMany({
-    ...mainDesk, phone: { $in: openPhones }, assignedTo: null, assignmentPending: { $ne: true },
-    status: "new", lastOutcome: null, followUpAt: null, clientId: null, registrationUserId: null,
-    registeredAt: null, accountOpened: { $ne: true }, "dialRequest.state": { $ne: "pending" },
-  }, { $set: { crmDesk: desk, manualDistributionOnly: false, assignedTo: id, assignedAt: id ? at : null } }) : { modifiedCount: 0 };
-  const imported = operations.length ? await insertNew(Lead, operations) : 0;
-  const phones = [...seen];
-  const [assigned, otherDesk] = phones.length ? await Promise.all([
-    id ? Lead.countDocuments({ leadId: { $in: operations.map(item => item.updateOne.update.$setOnInsert.leadId) }, crmDesk: desk, assignedTo: id }) : 0,
-    Lead.countDocuments({ phone: { $in: phones }, crmDesk: { $ne: desk } }),
-  ]) : [0, 0];
-  return { imported, moved, assigned: assigned + (id ? moved : 0), otherDesk, duplicates: repeated + operations.length - imported - moved, rejected };
+  try {
+    const { modifiedCount: moved } = openPhones.length ? await Lead.updateMany({
+      ...mainDesk, phone: { $in: openPhones }, assignedTo: null, assignmentPending: { $ne: true },
+      status: "new", lastOutcome: null, followUpAt: null, clientId: null, registrationUserId: null,
+      registeredAt: null, accountOpened: { $ne: true }, "dialRequest.state": { $ne: "pending" },
+    }, { $set: { crmDesk: desk, manualDistributionOnly: false, assignedTo: id, assignedAt: id ? at : null } }) : { modifiedCount: 0 };
+    const imported = operations.length ? await insertNew(Lead, operations) : 0;
+    const phones = [...seen];
+    const [assigned, otherDesk] = phones.length ? await Promise.all([
+      id ? Lead.countDocuments({ leadId: { $in: operations.map(item => item.updateOne.update.$setOnInsert.leadId) }, crmDesk: desk, assignedTo: id }) : 0,
+      Lead.countDocuments({ phone: { $in: phones }, crmDesk: { $ne: desk } }),
+    ]) : [0, 0];
+    return { imported, moved, assigned: assigned + (id ? moved : 0), otherDesk, duplicates: repeated + operations.length - imported - moved, rejected };
+  } catch (error) {
+    const message = typeof error?.message === "string" ? error.message : "";
+    const storage = message.match(/(?:using\s+)(\d+(?:\.\d+)?\s+(?:MB|GB)\s+of\s+\d+(?:\.\d+)?\s+(?:MB|GB))\b/i);
+    if (/space quota|out of disk space|blocked due to .*storage/i.test(message)) {
+      console.warn("CRM country import reached the database storage limit", storage?.[1] ?? "");
+      throw new CrmError(503, "The CRM database reached its storage limit. Previously saved leads are available in the Data Bank.");
+    }
+    if (Number.isInteger(error?.code)) console.warn("CRM country import database error code:", error.code);
+    throw error;
+  }
 }
 
 function availableDeskLeads(desk) {
