@@ -15,8 +15,9 @@ test("team reporting includes unmapped callers and separates attempts, answered 
     return { select: () => ({ sort: () => ({ lean: async () => staff }) }) };
   });
   t.mock.method(Lead, "aggregate", async pipeline => {
-    const facet = pipeline[0].$facet;
+    const facet = pipeline.at(-1).$facet;
     if (facet) {
+      assert.deepEqual(pipeline[0].$match, { crmDesk: { $ne: "sri_lanka" } });
       assert.deepEqual(facet.stock[0].$match, unassignedFilter);
       assert.deepEqual(facet.remarks[0].$group, { _id: { $ifNull: ["$lastOutcome", ""] }, count: { $sum: 1 } });
       assert.deepEqual(facet.registrations[0].$match, { registeredAt: { $type: "date" } });
@@ -145,7 +146,7 @@ test("staff stock, pending calls and remark lists use the signed-in caller's ass
   t.mock.method(Lead, "aggregate", async pipeline => {
     const facet = pipeline.at(-1).$facet;
     if (!facet) return [];
-    assert.deepEqual(Object.keys(pipeline[0].$match), ["assignedTo"]);
+    assert.deepEqual(pipeline[0].$match.crmDesk, { $ne: "sri_lanka" });
     assert.equal(String(pipeline[0].$match.assignedTo), signedIn.id);
     assert.equal(facet.stock, undefined);
     pendingFilter = facet.pendingCalls[0].$match;
@@ -198,11 +199,11 @@ test("team data bank grant opens all lead stocks, filtered records and history w
     return { where() { return this; }, equals(id) { rows = rows.filter(row => row._id === id); return this; },
       sort() { return this; }, select() { return this; }, skip() { return this; }, limit() { return this; }, lean: async () => rows };
   }
-  t.mock.method(Staff, "find", () => query(staff));
+  t.mock.method(Staff, "find", filter => query(filter._id ? staff.filter(row => row._id === filter._id) : staff));
   t.mock.method(Call, "aggregate", async () => []);
   t.mock.method(attendance, "report", async () => new Map());
   t.mock.method(Lead, "aggregate", async pipeline => {
-    if (!pipeline[0].$facet) return [];
+    if (!pipeline.at(-1).$facet) return [];
     return [{ stock: [{ available: 8, reserved: 2 }], remarks: [{ _id: "no_answer", count: 12 }], registrations: [] }];
   });
   t.mock.method(Lead, "countDocuments", async () => 0);
@@ -216,7 +217,7 @@ test("team data bank grant opens all lead stocks, filtered records and history w
   let filter;
   t.mock.method(Lead, "find", f => { filter = f; return query([]); });
   await listLeads(manager, { scope: "team", view: "unassigned" });
-  assert.deepEqual(filter.$and[0], {});
+  assert.deepEqual(filter.$and[0], { crmDesk: { $ne: "sri_lanka" } });
   assert.equal(filter.$and.at(-1).assignedTo, null);
   await listLeads(manager, { scope: "team", agent: other, view: "outcome_no_answer" });
   assert.equal(String(filter.$and[0].assignedTo), other);

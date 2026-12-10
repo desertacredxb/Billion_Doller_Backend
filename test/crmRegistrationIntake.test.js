@@ -34,7 +34,7 @@ test("email-only imports skip conflicting rows and update only existing blank co
   assert.equal(result.emailsAdded, 1);
   assert.equal(result.rejected.length, 1);
   assert.deepEqual(bulk.mock.calls[0].arguments[0], [{ updateOne: {
-    filter: { phone: "+12025550102", email: { $in: [null, ""] } }, update: { $set: { email: "contact@example.test" } },
+    filter: { phone: "+12025550102", crmDesk: { $ne: "sri_lanka" }, email: { $in: [null, ""] } }, update: { $set: { email: "contact@example.test" } },
   } }]);
 });
 

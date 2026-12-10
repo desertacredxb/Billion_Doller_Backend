@@ -2,6 +2,7 @@ const axios = require("axios");
 const { createHash } = require("node:crypto");
 const Staff = require("../models/AdminAccount");
 const { staffFilter } = require("./crm.service");
+const { mainDesk } = require("./crmDeskScope");
 const { configured, providerAgentNumber, recordReport, reportDate, reportPhone } = require("./crmIndiaVoice.service");
 
 const endpoint = "https://indiavoice.rpdigitalphone.com/api_v3/call_list_v2";
@@ -211,7 +212,7 @@ function createSync({ post = axios.post, staff = Staff, save = recordReport, env
     if (running || !configured(env)) return;
     running = true;
     try {
-      const agents = await staff.find({ ...staffFilter, crmIndiaVoiceDeskphone: { $type: "string" },
+      const agents = await staff.find({ ...staffFilter, ...mainDesk, crmIndiaVoiceDeskphone: { $type: "string" },
         crmIndiaVoiceAgentNumber: { $type: "string" } }).select("_id crmIndiaVoiceDeskphone crmIndiaVoiceAgentNumber crmIndiaVoiceExtension").lean();
       const historyMatches = history && history.since <= now() ?
         agents.filter(agent => lineNumber(agent.crmIndiaVoiceExtension) === history.extension) : [];

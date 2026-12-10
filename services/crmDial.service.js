@@ -6,6 +6,7 @@ const Lead = require("../models/CrmLead");
 const Staff = require("../models/AdminAccount");
 const indiaVoice = require("./crmIndiaVoice.service");
 const { CrmError, asId, assertRequestId, staffFilter, contactable, bankFilter, ensureCrmIndexes } = require("./crm.service");
+const { SRI_LANKA, mainDesk, deskOf } = require("./crmDeskScope");
 
 async function claimDialPadNumber(phone, assignedTo, request, available) {
   // A client can already have an assigned agent before registration intake creates their lead.
@@ -37,10 +38,10 @@ async function claimDialPadNumber(phone, assignedTo, request, available) {
   }
   // A typed number may be called without taking its lead or gaining access to its contact record.
   const existing = await Lead.findOneAndUpdate({
-    phone, status: { $ne: "closed" }, lastOutcome: { $nin: ["do_not_call", "number_not_in_use"] }, ...available,
+    ...mainDesk, phone, status: { $ne: "closed" }, lastOutcome: { $nin: ["do_not_call", "number_not_in_use"] }, ...available,
   }, { $set: { dialRequest: request } }, { new: true }).select("_id").lean();
   if (existing) return { phone };
-  const record = await Lead.findOne({ phone }).select("status lastOutcome").lean();
+  const record = await Lead.findOne({ ...mainDesk, phone }).select("status lastOutcome").lean();
   if (record?.status === "closed" || ["do_not_call", "number_not_in_use"].includes(record?.lastOutcome)) {
     throw new CrmError(409, "This number is closed or marked not to call.");
   }
@@ -61,8 +62,9 @@ async function dial(principal, leadId, key, browserUser) {
 
 async function startDial(principal, target, key, browserUser) {
   assertRequestId(key);
+  if (deskOf(principal) === SRI_LANKA) throw new CrmError(409, "Use your Sri Lanka desk dialer to call.");
   const assignedTo = asId(principal.id);
-  const agent = await Staff.findOne({ ...staffFilter, _id: assignedTo }).select("crmIndiaVoiceDeskphone crmIndiaVoiceAgentNumber crmIndiaVoiceSipUser").lean();
+  const agent = await Staff.findOne({ ...staffFilter, ...mainDesk, _id: assignedTo }).select("crmIndiaVoiceDeskphone crmIndiaVoiceAgentNumber crmIndiaVoiceSipUser").lean();
   const provider = "9ance";
   if (!agent?.crmIndiaVoiceDeskphone || !agent.crmIndiaVoiceAgentNumber) throw new CrmError(409, "9ance line pending. Your owner can link your assigned line in the CRM.");
   if (!indiaVoice.configured()) throw new CrmError(503, "9ance calling is awaiting provider setup.");
@@ -80,11 +82,11 @@ async function startDial(principal, target, key, browserUser) {
     { "dialRequest.startedAt": { $lt: new Date(+now - 45_000) } },
   ] };
   const lead = await Lead.findOneAndUpdate({
-    ...target, assignedTo, status: { $ne: "closed" }, ...contactable,
+    ...mainDesk, ...target, assignedTo, status: { $ne: "closed" }, ...contactable,
     ...(target.phone && { lastOutcome: { $nin: ["do_not_call", "number_not_in_use"] } }), ...available,
   }, { $set: { dialRequest: request } }, { new: true }).lean();
   if (!lead) {
-    const current = await Lead.findOne({ ...target, assignedTo }).select("dialRequest status lastOutcome").lean();
+    const current = await Lead.findOne({ ...mainDesk, ...target, assignedTo }).select("dialRequest status lastOutcome").lean();
     if (!current && target.phone) return claimDialPadNumber(target.phone, assignedTo, request, available);
     if (!current) throw new CrmError(404, "Assigned lead not found.");
     if (target.phone && current.lastOutcome === "number_not_in_use") throw new CrmError(409, "This number is marked as not in use.");
@@ -108,7 +110,7 @@ async function startDial(principal, target, key, browserUser) {
   } catch {
     // A timed-out response may have initiated a call. Never resend it automatically.
   }
-  await Lead.updateOne({ ...target, assignedTo, "dialRequest.key": key }, {
+  await Lead.updateOne({ ...mainDesk, ...target, assignedTo, "dialRequest.key": key }, {
     $set: { "dialRequest.state": state, ...(callId ? { "dialRequest.callId": callId } : {}) },
   });
   return { state, mode: "live", provider };
@@ -120,7 +122,7 @@ async function markBrowserAttempt(principal, phone, requestId) {
   if (typeof phone !== "string" || !/^\+[1-9]\d{6,14}$/.test(phone)) throw new CrmError(400, "Invalid dialed number.");
   const agent = asId(principal.id);
   await Lead.updateOne({
-    phone, assignedTo: agent, "dialRequest.agent": agent, "dialRequest.key": requestId,
+    ...mainDesk, phone, assignedTo: agent, "dialRequest.agent": agent, "dialRequest.key": requestId,
     "dialRequest.provider": "9ance", status: "new", lastOutcome: { $in: [null, ""] },
     accountOpened: { $ne: true }, followUpAt: null, $expr: { $lte: ["$assignedAt", "$dialRequest.startedAt"] },
   }, { $set: { status: "worked" } });

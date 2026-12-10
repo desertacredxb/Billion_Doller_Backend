@@ -3,6 +3,8 @@ const { Account, Thread, Message } = require("../models/CrmInbox");
 const Lead = require("../models/CrmLead");
 const Staff = require("../models/AdminAccount");
 const { CrmError, asId, assertRequestId, ensureCrmIndexes, staffFilter } = require("./crm.service");
+const { deskOf, deskFilter } = require("./crmDeskScope");
+const { whatsappDeskLead } = require("./crmSriLankaDesk.service");
 const provider = require("./crmInboxProvider");
 const hour = 3600000;
 const digest = value => crypto.createHash("sha256").update(value).digest("hex");
@@ -12,7 +14,7 @@ async function ready() {
   await Promise.all([Account, Thread, Message].map(ensureCrmIndexes));
 }
 async function leadFor(principal, id) {
-  const scope = principal.adminRole === "owner" ? {} : { assignedTo: asId(principal.id) };
+  const scope = principal.adminRole === "owner" ? {} : { ...deskFilter(deskOf(principal)), assignedTo: asId(principal.id) };
   const lead = await Lead.findOne({ _id: asId(id), ...scope }).select("phone assignedTo assignedAt lastOutcome status").lean();
   if (!lead)
     throw new CrmError(404, "Assigned lead not found.");
@@ -75,6 +77,7 @@ async function saveInbound(account, thread, msg) {
     await Thread.updateOne({ _id: thread._id }, { $max: { lastIncoming: msg.at } });
 }
 async function whatsappEvent(body) {
+  const sriLankaPhoneId = process.env.BDFX_CRM_SRI_LANKA_WHATSAPP_PHONE_ID?.trim();
   for (const entry of body.entry || [])
     for (const change of entry.changes || []) {
       const v = change.value || {};
@@ -89,8 +92,13 @@ async function whatsappEvent(body) {
         if (!/^\d{7,15}$/.test(peer) || !m.id)
           continue;
         const at = new Date(Number(m.timestamp) * 1000);
-        const lead = await Lead.findOne({ assignedTo: a.agent, phone: "+" + peer, assignedAt: { $lte: at } }).select("_id").lean();
-        if (!lead || at < a.connectedAt)
+        if (!Number.isFinite(+at) || at < a.connectedAt)
+          continue;
+        let lead = await Lead.findOne({ assignedTo: a.agent, phone: "+" + peer, assignedAt: { $lte: at } }).select("_id").lean();
+        if (!lead && !outbound && sriLankaPhoneId && String(a.externalId) === sriLankaPhoneId) {
+          lead = await whatsappDeskLead(a.agent, "+" + peer, at);
+        }
+        if (!lead)
           continue;
         const t = await Thread.findOneAndUpdate({ account: a._id, lead: lead._id }, { $setOnInsert: { agent: a.agent, channel: a.channel, peer } }, { upsert: true, new: true }).lean();
         await saveInbound(a, t, { outbound, at, remoteId: String(m.id), text: m.text?.body || m[m.type]?.caption || "[" + String(m.type || "attachment") + "]" });

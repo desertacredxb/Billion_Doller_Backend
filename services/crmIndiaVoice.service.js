@@ -4,6 +4,7 @@ const Staff = require("../models/AdminAccount");
 const Lead = require("../models/CrmLead");
 const Call = require("../models/CrmCall");
 const { CrmError, asId, staffFilter, ensureCrmIndexes } = require("./crm.service");
+const { mainDesk } = require("./crmDeskScope");
 const { normalizePhone } = require("../utils/registrationIdentity");
 const { indiaVoiceConfigured } = require("./crmIndiaVoiceConfig");
 
@@ -125,7 +126,7 @@ async function recordReport(payload, offset = process.env.BDFX_INDIAVOICE_REPORT
   const clientPhone = reportPhone(payload.DestinationNumber);
   const end = reportDate(payload.EndTime, offset);
   if (!occurredAt || !end || end < occurredAt || !agentPhone || !clientPhone || agentPhone === clientPhone) return false;
-  const agent = await Staff.findOne({ ...staffFilter, crmIndiaVoiceAgentNumber: agentPhone,
+  const agent = await Staff.findOne({ ...staffFilter, ...mainDesk, crmIndiaVoiceAgentNumber: agentPhone,
     ...(scopedAgent ? { _id: scopedAgent._id, crmIndiaVoiceDeskphone: scopedAgent.crmIndiaVoiceDeskphone } : {}) }).select("_id").lean();
   if (!agent) return false;
   // Require evidence that the customer leg started. Ringing the agent alone is not an attempt.
@@ -133,7 +134,7 @@ async function recordReport(payload, offset = process.env.BDFX_INDIAVOICE_REPORT
   const pickedUp = reportDate(payload.LegB_Picked_time, offset);
   if ((!customerStart && !pickedUp) || (customerStart && (customerStart < occurredAt || customerStart > end)) ||
       (pickedUp && (pickedUp < (customerStart || occurredAt) || pickedUp > end))) return false;
-  const lead = await Lead.findOne({ assignedTo: agent._id, phone: clientPhone, assignedAt: { $lte: occurredAt } }).select("_id").lean();
+  const lead = await Lead.findOne({ ...mainDesk, assignedTo: agent._id, phone: clientPhone, assignedAt: { $lte: occurredAt } }).select("_id").lean();
   const seconds = pickedUp ? Math.floor((end - pickedUp) / 1000) : 0;
   const reported = /^\d+$/.test(String(payload.TalkDuration ?? "")) ? Number(payload.TalkDuration) : seconds;
   const media = lead && pickedUp && require("./crmOwnerChannels").recordingUrl("indiavoice", payload.CallRecordingUrl);

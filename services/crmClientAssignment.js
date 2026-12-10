@@ -6,6 +6,7 @@ const Lead = require("../models/CrmLead");
 const { registrationLead } = require("./crmRegistrationIntake.service");
 const Account = require("../models/account.model");
 const { asId, activeStaff, CrmError, pageNumber, searchFilter, formatLead, transferableLead } = require("./crm.service");
+const { SRI_LANKA, mainDesk, deskOf } = require("./crmDeskScope");
 
 const idOf = value => value == null ? null : String(value);
 const binding = ids => ({ $or: [{ registrationUserId: { $in: ids } }, { clientId: { $in: ids } }] });
@@ -18,7 +19,7 @@ const agentOption = a => ({ id: String(a._id), name: a.fullName || a.email });
 
 async function listLeads(query) {
   const page = pageNumber(query.page), limit = 25;
-  const filter = { ...transferableLead, ...searchFilter(query.search) };
+  const filter = { ...transferableLead, ...mainDesk, ...searchFilter(query.search) };
   if (query.agent === "unassigned") filter.assignedTo = null;
   else if (query.agent) filter.assignedTo = asId(query.agent);
   const [leads, total, staff] = await Promise.all([
@@ -35,7 +36,7 @@ async function options(ids) {
   const keys = ids.split(",").filter(Boolean).map(asId);
   const [users, leads, staff] = await Promise.all([
     User.find({ _id: { $in: keys } }).select("_id +crmAssignedAgent").lean(),
-    Lead.find(binding(keys)).select("clientId registrationUserId assignedTo").lean(),
+    Lead.find({ ...mainDesk, ...binding(keys) }).select("clientId registrationUserId assignedTo").lean(),
     activeStaff(true),
   ]);
   const assignments = Object.fromEntries(users.map(u => [String(u._id), idOf(u.crmAssignedAgent)]));
@@ -54,7 +55,8 @@ async function assign(userId, body) {
   return mongoose.connection.transaction(async session => {
     const user = await User.findById(id).select("fullName email phone isVerified residenceCountry country nationality phoneVerifiedAt emailVerifiedAt createdAt +crmAssignedAgent").session(session).lean();
     if (!user) throw new CrmError(404, "User not found.");
-    const matches = await Lead.find(binding([id])).select("clientId registrationUserId assignedTo dialRequest").limit(2).session(session).lean();
+    const matches = await Lead.find(binding([id])).select("clientId registrationUserId assignedTo dialRequest crmDesk").limit(2).session(session).lean();
+    if (matches.some(lead => lead.crmDesk === SRI_LANKA)) throw new CrmError(409, "This contact belongs to the Sri Lanka desk.");
     if (matches.length > 1 || matches.some(lead => associated(lead) !== String(id))) throw new CrmError(409, "Conflicting CRM links require owner review.");
     let lead = matches[0];
     const current = idOf(user.crmAssignedAgent || lead?.assignedTo);
@@ -63,7 +65,7 @@ async function assign(userId, body) {
     const registration = !lead && user.isVerified && registrationLead(user);
     if (registration) {
       const opened = await Account.exists({ user: id, accountType: "LIVE", userType: { $ne: "ADMIN" } }).session(session);
-      lead = await Lead.findOneAndUpdate({ phone: registration.phone,
+      lead = await Lead.findOneAndUpdate({ ...mainDesk, phone: registration.phone,
         registrationUserId: { $in: [null, id] }, clientId: { $in: [null, id] } }, {
         $setOnInsert: { leadId: "BDFX-" + randomUUID(), phone: registration.phone, name: registration.name || "", source: "Website registration", email: registration.email || "" },
         $set: { registrationUserId: id, registeredAt: registration.registeredAt, registrationName: registration.name || "", accountOpened: !!opened },
@@ -73,7 +75,7 @@ async function assign(userId, body) {
     if (lead && idOf(lead.assignedTo) !== String(agent)) {
       const now = new Date();
       if (lead.dialRequest?.state === "pending" && (!lead.dialRequest.startedAt || +lead.dialRequest.startedAt >= +now - 45000)) throw new CrmError(409, "A call is starting. Retry after the call.");
-      await Lead.updateOne({ _id: lead._id }, { $set: { assignedTo: agent, assignedAt: now, assignmentPending: false }, ...rememberAgents(former), $unset: { dialRequest: "" } }, { session });
+      await Lead.updateOne({ ...mainDesk, _id: lead._id }, { $set: { assignedTo: agent, assignedAt: now, assignmentPending: false }, ...rememberAgents(former), $unset: { dialRequest: "" } }, { session });
     }
     await User.updateOne({ _id: id }, { $set: { crmAssignedAgent: agent }, ...rememberAgents(former) }, { session, timestamps: false });
     await invalidateAgents(former, session);
@@ -103,6 +105,7 @@ async function transfer(principal, leadId, body) {
 async function mine(principal, query) {
   if (principal.adminRole !== "manager" || !principal.permissions?.includes("crm")) throw new CrmError(403, "Staff CRM access required.");
   const page = pageNumber(query.page), limit = 25;
+  if (deskOf(principal) === SRI_LANKA) return { rows: [], total: 0, page, limit };
   const filter = { crmAssignedAgent: asId(principal.id), ...searchFilter(query.search, ["fullName", "email", "phone"]) };
   const [rows, total] = await Promise.all([
     User.find(filter).select("fullName email phone").sort({ fullName: 1, _id: 1 }).skip((page - 1) * limit).limit(limit).lean(),

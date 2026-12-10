@@ -7,6 +7,7 @@ const schema = new mongoose.Schema({
   role: { type: String, enum: ["owner", "manager"], default: "manager" },
   enabled: { type: Boolean, default: true },
   permissions: [{ type: String, enum: PERMISSIONS }],
+  crmDesk: { type: String, enum: ["sri_lanka"] },
   crmTargets: {
     dailyCalls: { type: Number, min: 1 },
     joiningDate: String,
