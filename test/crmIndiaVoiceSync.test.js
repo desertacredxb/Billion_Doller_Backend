@@ -75,3 +75,23 @@ test("a scoped replay can recover older calls using the provider-issued extensio
   assert.ok(info.some(([label]) => label.includes("replay completed")));
   assert.doesNotMatch(JSON.stringify(warnings), /not passed to application logs/);
 });
+
+test("an empty provider deskphone reply falls back to the exact linked member for its history", async () => {
+  const mapped = { ...agent, crmIndiaVoiceDeskphone: "6543210", crmIndiaVoiceExtension: "*12345" };
+  const requests = [], saved = [];
+  const env = { BDFX_INDIAVOICE_API_USERNAME: "test", BDFX_INDIAVOICE_API_PASSWORD: "test", BDFX_INDIAVOICE_HISTORY_FROM: "12345:2026-02-01" };
+  const sync = createSync({ env, now: () => now, staff: { find: () => ({ select: () => ({ lean: () => [mapped] }) }) },
+    log: { info() {}, warn() {} }, post: async (_url, body) => {
+      assert.equal(body.get("member_num"), "09876543210");
+      const page = Number(body.get("current_page"));
+      requests.push([body.get("deskphone"), page]);
+      if (body.has("deskphone")) return { data: { type: "success", current_page: 1, total: "0", result: null } };
+      const result = page === 1 ? Array.from({ length: 25 }, (_, i) => ({ ...row, sid_id: `2${100 + i}` })) :
+        [row, { ...row, member_num: "09876543211", sid_id: "3472" }, { ...row, deskphone: "12346", sid_id: "3473" }];
+      return { data: { type: "success", current_page: page, total: 28, result } };
+    }, save: async (accepted) => { saved.push(accepted.CallSid); return true; } });
+  await sync.tick();
+  assert.deepEqual(requests, [["6543210", 1], ["12345", 1], [null, 1], [null, 2]]);
+  assert.equal(saved.length, 26);
+  assert.equal(saved.at(-1), row.sid_id);
+});
