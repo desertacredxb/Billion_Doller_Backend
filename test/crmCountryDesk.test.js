@@ -100,6 +100,17 @@ test("Indonesia data bank accepts local and international Indonesian numbers wit
     rejected: [{ row: 4, reason: "Enter a valid Indonesia phone number in local or international format." }] });
 });
 
+test("an Atlas storage limit explains why the country import stopped", async t => {
+  t.mock.method(console, "warn", () => {});
+  t.mock.method(Lead, "updateMany", async () => {
+    throw new mongoose.mongo.MongoServerError({ code: 8000, message: "you are over your space quota, using 513 MB of 512 MB" });
+  });
+  await assert.rejects(importDeskLeads(INDONESIA, null, [{ phone: "081234567890" }]), {
+    status: 503,
+    message: "The CRM database reached its storage limit. Previously saved leads are available in the Data Bank.",
+  });
+});
+
 test("a waiting Sri Lanka agent receives a fresh lead from the Sri Lanka Data Bank only", async t => {
   const AssignmentLock = require("../models/CrmAssignmentLock");
   const { distribute } = require("../services/crm.service");
