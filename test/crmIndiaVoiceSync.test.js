@@ -82,17 +82,21 @@ test("an empty provider deskphone reply falls back to the exact linked member fo
   const requests = [], saved = [];
   const env = { BDFX_INDIAVOICE_API_USERNAME: "test", BDFX_INDIAVOICE_API_PASSWORD: "test", BDFX_INDIAVOICE_HISTORY_FROM: "12345:2026-02-01" };
   const sync = createSync({ env, now: () => now, staff: { find: () => ({ select: () => ({ lean: () => [mapped] }) }) },
-    log: { info() {}, warn() {} }, post: async (_url, body) => {
+    log: { info() {}, warn() {} }, post: async (_url, body, options) => {
       assert.equal(body.get("member_num"), "09876543210");
       const page = Number(body.get("current_page"));
-      requests.push([body.get("deskphone"), page]);
+      requests.push([body.get("deskphone"), page, options.adapter]);
+      assert.equal(options.maxRedirects, 0);
+      if (requests.length === 1) throw Object.assign(new Error("timed out"), { code: "ECONNABORTED" });
+      assert.equal(options.fetchOptions.redirect, "error");
       if (body.has("deskphone")) return { data: { type: "success", current_page: 1, total: "0", result: null } };
       const result = page === 1 ? Array.from({ length: 25 }, (_, i) => ({ ...selected, sid_id: `2${100 + i}` })) :
         [selected, { ...selected, callresult: "Incoming", sid_id: "3472" }, { ...selected, LegB_Picked_time: "", sid_id: "3473" }];
       return { data: { type: "success", current_page: page, total: 28, result } };
     }, save: async (accepted) => { saved.push(accepted.CallSid); return true; } });
   await sync.tick();
-  assert.deepEqual(requests, [["6543210", 1], ["12345", 1], [null, 1], [null, 2]]);
+  assert.deepEqual(requests, [["6543210", 1, "http"], ["6543210", 1, "fetch"], ["12345", 1, "fetch"],
+    [null, 1, "fetch"], [null, 2, "fetch"]]);
   assert.equal(saved.length, 26);
   assert.equal(saved.at(-1), row.sid_id);
 });
