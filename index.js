@@ -48,7 +48,6 @@ const startServer = async () => {
     console.error("Support chat storage preflight unavailable; saved sessions require storage recovery.");
   }
   await require("./services/adminBootstrap.service").run();
-  await require("./services/crmSriLankaDesk.service").bootstrapDesk();
   enquiryNotifications.start();
   require("./services/ticketNotifications.service").start();
 

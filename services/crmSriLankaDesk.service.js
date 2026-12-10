@@ -111,22 +111,4 @@ async function whatsappDeskLead(agent, value, at) {
   return lead?.crmDesk === SRI_LANKA && String(lead.assignedTo) === String(agent) ? lead : null;
 }
 
-async function bootstrapDesk() {
-  const configuredId = process.env.BDFX_CRM_SRI_LANKA_AGENT_ID?.trim();
-  const configuredName = process.env.BDFX_CRM_SRI_LANKA_AGENT_NAME?.trim();
-  if (!configuredId && !configuredName) return;
-  try {
-    let agent = configuredId;
-    if (!agent) {
-      const matches = await Staff.find({ ...staffFilter, fullName: configuredName }).select("_id").limit(2).lean();
-      if (matches.length !== 1) throw new CrmError(409, "The configured staff name must match one active CRM agent.");
-      agent = matches[0]._id;
-    }
-    const result = await moveToDesk(agent);
-    console.info("CRM Sri Lanka desk configured:", { released: result.released });
-  } catch (error) {
-    console.warn("CRM Sri Lanka desk setup pending:", error instanceof CrmError ? error.message : error.name);
-  }
-}
-
-module.exports = { sriLankaPhone, deskAgents, moveToDesk, importDeskLeads, whatsappDeskLead, bootstrapDesk };
+module.exports = { sriLankaPhone, deskAgents, moveToDesk, importDeskLeads, whatsappDeskLead };
