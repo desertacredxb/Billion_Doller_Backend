@@ -15,7 +15,7 @@ const callIdPattern = /^[a-z\d_.-]{1,120}$/i;
 const { delegatedCallerFilter } = require("./adminPolicy");
 
 async function setAgent(id, input, { staff = Staff, actor } = {}) {
-  const filter = { ...staffFilter, _id: asId(id) };
+  const filter = { ...staffFilter, ...mainDesk, _id: asId(id) };
   if (actor?.adminRole === "manager") filter.$and = [delegatedCallerFilter(actor)];
   if (typeof input?.deskphone !== "string" || typeof input.agentNumber !== "string") {
     throw new CrmError(400, "Enter the 9ance deskphone and the agent's calling number.");

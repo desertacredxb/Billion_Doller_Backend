@@ -4,6 +4,7 @@ const Staff = require("../models/AdminAccount");
 const { CrmError, dubaiDay, staffFilter } = require("./crm.service");
 const { confirmedCounts } = require("./crmConnected.service");
 const { readCallingRoster, callingStaff, resolveAliases, dailyCallingTarget } = require("./crmTargetRoster");
+const { deskOf, deskFilter } = require("./crmDeskScope");
 
 const firstCycle = "2026-11-21";
 const scheduleUrl = "https://n8n.srv2093676.hstgr.cloud/webhook/bdfx-calling-schedule";
@@ -62,11 +63,11 @@ function matchedSchedule(agent, schedules) {
 
 const targetFields = ["monthlyTarget", "pending", "targetToDate", "shortToDate", "dayTarget", "dayShort"];
 
-async function readTeamPeriod(from, through, until) {
+async function readTeamPeriod(from, through, until, desk) {
   const roster = readCallingRoster();
   const aliases = await resolveAliases(roster.aliases);
   const [days, schedules] = await Promise.all([
-    confirmedCounts(dubaiDay(from).start, dubaiDay(through).end, undefined, aliases),
+    desk ? [] : confirmedCounts(dubaiDay(from).start, dubaiDay(through).end, undefined, aliases),
     readSchedules(from, through, until),
   ]);
   const totals = new Map();
@@ -83,7 +84,7 @@ async function readTeamPeriod(from, through, until) {
     }
     totals.set(key, counts);
   }
-  const filter = { archivedAt: null, email: { $nin: ownerEmails() }, $or: [staffFilter, { _id: { $in: [...totals.keys()] } }] };
+  const filter = { ...deskFilter(desk), archivedAt: null, email: { $nin: ownerEmails() }, $or: [staffFilter, { _id: { $in: [...totals.keys()] } }] };
   const staff = await Staff.find(filter).select("_id fullName email permissions crmTargets").sort({ fullName: 1, _id: 1 }).lean();
   const eligible = callingStaff(staff, roster, through, aliases);
   const rows = eligible.map(agent => {
@@ -109,10 +110,10 @@ async function readTeamPeriod(from, through, until) {
       if (row[key] !== null) teamTotals[key] = (teamTotals[key] || 0) + row[key];
     }
   }
-  return { from, through, until, scheduleAvailable: schedules !== null, rows, teamTotals };
+  return { from, through, until, ...(desk && { desk, callRecordsAvailable: false }), scheduleAvailable: schedules !== null, rows, teamTotals };
 }
 
-async function callingPeriod(principal, requestedStart, through, period) {
+async function callingPeriod(principal, requestedStart, through, period, requestedDesk) {
   if (!through) throw new CrmError(400, "Choose a report date.");
   dubaiDay(through);
   const offset = Number(through.slice(-2)) >= 21 ? 0 : -1;
@@ -123,14 +124,15 @@ async function callingPeriod(principal, requestedStart, through, period) {
   if ((requestedStart && requestedStart !== from) || from < firstCycle || through > dubaiDay().day) {
     throw new CrmError(400, "Choose a reporting date from 21 November 2026 through today in Dubai.");
   }
-  const team = principal.adminRole === "owner" || principal.permissions.includes("crm_team") ||
-    (principal.permissions.includes("crm_view") && !principal.permissions.includes("crm"));
+  const desk = deskOf(principal, requestedDesk);
+  const team = principal.adminRole === "owner" || (!desk && (principal.permissions.includes("crm_team") ||
+    (principal.permissions.includes("crm_view") && !principal.permissions.includes("crm"))));
   // All callers share the same team totals. Only report roles receive the team roster.
   const now = Date.now();
   for (const [day, entry] of reportCache) if (entry.expires <= now) reportCache.delete(day);
-  const key = from + "/" + through + "/" + until;
+  const key = (desk || "india") + "/" + from + "/" + through + "/" + until;
   if (!reportCache.has(key)) {
-    const result = readTeamPeriod(from, through, until);
+    const result = readTeamPeriod(from, through, until, desk);
     reportCache.set(key, { result, expires: now + 30_000 });
     result.catch(() => { if (reportCache.get(key)?.result === result) reportCache.delete(key); });
   }

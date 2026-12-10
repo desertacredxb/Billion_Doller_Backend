@@ -7,6 +7,7 @@ const { MIN_DEPOSIT_USD } = require("../config/depositLimits");
 const { CrmError, dubaiDay, staffFilter } = require("./crm.service");
 const { ownerEmails } = require("./adminPolicy");
 const { callingStaff, readCallingRoster } = require("./crmTargetRoster");
+const { deskOf } = require("./crmDeskScope");
 const { resolveLinks } = require("./crmIbClients.service");
 const { liveClients } = require("./businessFinance.service");
 
@@ -137,12 +138,12 @@ async function depositTotals(orders, accounts, rules, minDepositCents) {
   return totals;
 }
 
-async function reportFor(day, plan) {
+async function reportFor(day, plan, desk) {
   const month = monthRange(day.day);
   const directory = await Staff.find({ ...staffFilter, archivedAt: null, email: { $nin: ownerEmails() } })
-    .select("_id fullName email permissions crmIbId crmTargets").maxTimeMS(timeout).lean();
+    .select("_id fullName email permissions crmIbId crmTargets crmDesk").maxTimeMS(timeout).lean();
   const roster = readCallingRoster();
-  const agents = callingStaff(directory, roster, day.day);
+  const agents = callingStaff(directory.filter(agent => deskOf(agent) === desk), roster, day.day);
   const { matched, unresolved } = matchPlans(plan.staff, directory);
   const legacy = new Map(matched.map(row => [row.id, row.entry]));
   const people = agents.map(account => {
@@ -188,29 +189,31 @@ async function reportFor(day, plan) {
 }
 
 const cache = new Map();
-async function salesTargets(principal, requestedDay) {
+async function salesTargets(principal, requestedDay, requestedDesk) {
   const today = dubaiDay();
   const day = dubaiDay(requestedDay);
+  const desk = deskOf(principal, requestedDesk);
   if (day.day > today.day) throw new CrmError(400, "Choose a reporting date through today in Dubai.");
   const plan = readPlan();
   if (!plan || day.day.slice(0, 7) < plan.fromMonth) {
-    return { configured: !!plan, fromMonth: plan?.fromMonth, day: day.day, rows: [] };
+    return { configured: !!plan, fromMonth: plan?.fromMonth, day: day.day, ...(desk && { desk }), rows: [] };
   }
   const now = Date.now();
   for (const [key, cached] of cache) if (cached.expires <= now) cache.delete(key);
-  if (!cache.has(day.day)) {
-    const result = reportFor(day, plan);
-    cache.set(day.day, { result, expires: now + 45_000 });
-    result.catch(() => { if (cache.get(day.day)?.result === result) cache.delete(day.day); });
+  const key = (desk || "india") + "/" + day.day;
+  if (!cache.has(key)) {
+    const result = reportFor(day, plan, desk);
+    cache.set(key, { result, expires: now + 45_000 });
+    result.catch(() => { if (cache.get(key)?.result === result) cache.delete(key); });
   }
-  const report = await cache.get(day.day).result;
+  const report = await cache.get(key).result;
   const owner = principal.adminRole === "owner";
-  const viewTeam = owner || (principal.adminRole === "manager" &&
+  const viewTeam = owner || (!desk && principal.adminRole === "manager" &&
     principal.permissions?.includes("crm") && principal.permissions.includes("crm_sales_team"));
-  return { configured: true, fromMonth: plan.fromMonth, day: day.day,
+  return { configured: true, fromMonth: plan.fromMonth, day: day.day, ...(desk && { desk }),
     minDepositCents: plan.minDepositCents, rateCents: plan.incentiveCents,
     rows: viewTeam ? report.rows : report.rows.filter(row => row.id === String(principal.id)),
-    ...(owner ? { unresolved: report.unresolved } : {}) };
+    ...(owner && !desk ? { unresolved: report.unresolved } : {}) };
 }
 
 module.exports = { salesTargets, readPlan, monthRange, salesTarget, matchPlans, depositTotals, clearSalesReports: () => cache.clear() };

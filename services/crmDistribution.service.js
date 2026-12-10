@@ -2,14 +2,15 @@ const mongoose = require("mongoose");
 const Lead = require("../models/CrmLead");
 const Distribution = require("../models/CrmDistribution");
 const { asId, assertRequestId, CrmError, unassignedFilter, activeStaff } = require("./crm.service");
-const { mainDesk } = require("./crmDeskScope");
+const { deskFilter, deskOf } = require("./crmDeskScope");
 
-const available = { ...unassignedFilter, ...mainDesk, lastOutcome: null };
 const limits = Object.freeze({ perAgent: 1000, total: 20_000 });
+const available = desk => ({ ...unassignedFilter, ...deskFilter(desk), lastOutcome: null });
+const distributionStaff = desk => activeStaff(!desk, desk);
 
-async function sources() {
+async function sources(desk) {
   return Lead.aggregate([
-    { $match: available },
+    { $match: available(desk) },
     { $group: { _id: { $ifNull: ["$source", ""] }, count: { $sum: 1 } } },
     { $sort: { _id: 1 } },
   ]);
@@ -34,8 +35,9 @@ async function assign(principal, input) {
   const agents = validate(input);
   const owner = asId(principal.id);
   const { source, quantity, requestId } = input;
+  const desk = deskOf(principal, input.desk);
   const result = record => {
-    if (String(record.owner) !== String(owner) || record.source !== source || record.quantity !== quantity ||
+    if (String(record.owner) !== String(owner) || (record.crmDesk ?? null) !== desk || record.source !== source || record.quantity !== quantity ||
         record.agents.map(String).join() !== agents.join()) throw new CrmError(409, "This request already belongs to another distribution.");
     return { assigned: record.assigned, counts: record.counts };
   };
@@ -43,9 +45,10 @@ async function assign(principal, input) {
     return await mongoose.connection.transaction(async session => {
       const prior = await Distribution.findById(requestId).session(session).lean();
       if (prior) return result(prior);
-      const eligible = new Set((await activeStaff(true).session(session)).map(agent => String(agent._id)));
-      if (agents.some(id => !eligible.has(id))) throw new CrmError(409, "Refresh the team and select active agents with mapped dialers.");
-      const filter = source ? { ...available, source } : available;
+      const eligible = new Set((await distributionStaff(desk).session(session)).map(agent => String(agent._id)));
+      if (agents.some(id => !eligible.has(id))) throw new CrmError(409, desk ? "Refresh the team and select active agents in this desk." :
+        "Refresh the team and select active agents with mapped dialers.");
+      const filter = { ...available(desk), ...(source && { source }) };
       // Use reserved stock first, then ordinary unassigned stock. Never take another agent's lead.
       const leads = await Lead.find(filter).sort({ manualDistributionOnly: -1, registeredAt: -1, createdAt: 1, _id: 1 })
         .select("_id").limit(quantity).session(session).lean();
@@ -61,7 +64,7 @@ async function assign(principal, input) {
         const updated = await Lead.bulkWrite(updates, { session });
         if (updated.modifiedCount !== leads.length) throw new CrmError(409, "Available leads changed. Try the distribution again.");
       }
-      const record = { _id: requestId, owner, source, quantity, agents, assigned: leads.length, counts };
+      const record = { _id: requestId, owner, ...(desk && { crmDesk: desk }), source, quantity, agents, assigned: leads.length, counts };
       await Distribution.create([record], { session });
       return result(record);
     });
@@ -73,4 +76,4 @@ async function assign(principal, input) {
   }
 }
 
-module.exports = { assign, limits, sources, validate };
+module.exports = { assign, distributionStaff, limits, sources, validate };

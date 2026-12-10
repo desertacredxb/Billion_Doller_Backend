@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const { credit, monthlyTotals } = require("../services/crmCallPay.service");
 const { summarize } = require("../services/crmAttendance.service");
 const { assign, limits, validate } = require("../services/crmDistribution.service");
+const { mainDesk } = require("../services/crmDeskScope");
 
 test("team reporting includes unmapped callers and separates attempts, answered calls and unique pickups", async t => {
   const { followUpReport, staffFilter, unassignedFilter } = require("../services/crm.service");
@@ -11,13 +12,13 @@ test("team reporting includes unmapped callers and separates attempts, answered 
   const Lead = require("../models/CrmLead");
   const staff = [{ _id: "a", fullName: "Caller A", crmHashmiAgentId: "12" }, { _id: "b", fullName: "Caller B" }];
   t.mock.method(Staff, "find", filter => {
-    assert.deepEqual(filter, staffFilter);
+    assert.deepEqual(filter, { ...staffFilter, ...mainDesk });
     return { select: () => ({ sort: () => ({ lean: async () => staff }) }) };
   });
   t.mock.method(Lead, "aggregate", async pipeline => {
     const facet = pipeline.at(-1).$facet;
     if (facet) {
-      assert.deepEqual(pipeline[0].$match, { crmDesk: { $ne: "sri_lanka" } });
+      assert.deepEqual(pipeline[0].$match, mainDesk);
       assert.deepEqual(facet.stock[0].$match, unassignedFilter);
       assert.deepEqual(facet.remarks[0].$group, { _id: { $ifNull: ["$lastOutcome", ""] }, count: { $sum: 1 } });
       assert.deepEqual(facet.registrations[0].$match, { registeredAt: { $type: "date" } });
@@ -146,7 +147,7 @@ test("staff stock, pending calls and remark lists use the signed-in caller's ass
   t.mock.method(Lead, "aggregate", async pipeline => {
     const facet = pipeline.at(-1).$facet;
     if (!facet) return [];
-    assert.deepEqual(pipeline[0].$match.crmDesk, { $ne: "sri_lanka" });
+    assert.deepEqual(pipeline[0].$match.crmDesk, mainDesk.crmDesk);
     assert.equal(String(pipeline[0].$match.assignedTo), signedIn.id);
     assert.equal(facet.stock, undefined);
     pendingFilter = facet.pendingCalls[0].$match;
@@ -217,7 +218,7 @@ test("team data bank grant opens all lead stocks, filtered records and history w
   let filter;
   t.mock.method(Lead, "find", f => { filter = f; return query([]); });
   await listLeads(manager, { scope: "team", view: "unassigned" });
-  assert.deepEqual(filter.$and[0], { crmDesk: { $ne: "sri_lanka" } });
+  assert.deepEqual(filter.$and[0], mainDesk);
   assert.equal(filter.$and.at(-1).assignedTo, null);
   await listLeads(manager, { scope: "team", agent: other, view: "outcome_no_answer" });
   assert.equal(String(filter.$and[0].assignedTo), other);
