@@ -14,15 +14,18 @@ function lineNumber(value) {
   return typeof value === "string" ? value.replace(/^\*/, "") : "";
 }
 
-function belongsToLine(row, agent, lines) {
-  return row && lines.includes(lineNumber(String(row.deskphone ?? ""))) &&
-    reportPhone(row.member_num) === agent.crmIndiaVoiceAgentNumber;
+function belongsToMember(row, agent) {
+  return row && reportPhone(row.member_num) === agent.crmIndiaVoiceAgentNumber;
+}
+
+function belongsToLine(row, agent, lines, memberOnly = false) {
+  return belongsToMember(row, agent) && (memberOnly || lines.includes(lineNumber(String(row.deskphone ?? ""))));
 }
 
 function callReport(row, agent, offset, now, { since,
-  lines = [lineNumber(agent.crmIndiaVoiceDeskphone)] } = {}) {
+  lines = [lineNumber(agent.crmIndiaVoiceDeskphone)], memberOnly = false } = {}) {
   if (!row || typeof row.sid_id !== "string" || !/^[1-9]\d{0,24}(?:\.\d{1,12})?$/.test(row.sid_id)) return null;
-  if (row.callresult !== "Click-to-call" || !belongsToLine(row, agent, lines)) return null;
+  if (row.callresult !== "Click-to-call" || !belongsToLine(row, agent, lines, memberOnly)) return null;
   const start = reportDate(row.startdatetime, offset);
   const end = reportDate(row.enddatetime, offset);
   const picked = reportDate(row.LegB_Picked_time, offset);
@@ -46,7 +49,7 @@ function readPageData(data, page) {
   const total = Number(data?.total);
   if (data?.type === "success" && Number(data.current_page) === page && Number.isSafeInteger(total) && total >= 0) {
     if (Array.isArray(data.result)) return { rows: data.result, total };
-    if (total === 0 && data.result == null) return { rows: [], total };
+    if (total === 0) return { rows: [], total };
   }
   const error = new Error("Invalid report page");
   error.report = {
@@ -75,25 +78,33 @@ function createSync({ post = axios.post, staff = Staff, save = recordReport, env
       // A read can be retried through the Node transport when fetch cannot reach the provider.
       response = await post(endpoint, body, { ...options, adapter: "http" });
     }
-    return readPageData(response.data, page);
+    const result = readPageData(response.data, page);
+    const memberOnly = !lookup.deskphone;
+    if (memberOnly && !result.rows.every(row => belongsToMember(row, agent))) {
+      const error = new Error("Provider member history contains unrelated calls");
+      error.report = { type: "member-scope-mismatch", page, rows: result.rows.length };
+      throw error;
+    }
+    return { ...result, memberOnly };
   }
 
   async function firstPage(agent, progress) {
     if (progress.lookup) return requestPage(agent, 1, progress.lookup, progress.historical);
     const lookups = progress.lines.map(deskphone => ({ deskphone }));
     // Some linked members have records under the provider's member search without a deskphone filter.
-    // Returned rows still need to match both the CRM member number and one of its assigned identifiers.
+    // In that response the provider can report a shared originating deskphone. Validate every
+    // row's member number and keep the assigned-line check for filtered deskphone responses.
     if (progress.historical) lookups.push({});
     let result;
     let failure;
     for (const lookup of lookups) {
       try {
         const page = await requestPage(agent, 1, lookup, progress.historical);
-        if (page.rows.some(row => belongsToLine(row, agent, progress.lines))) {
+        if (page.rows.some(row => belongsToLine(row, agent, progress.lines, page.memberOnly))) {
           progress.lookup = lookup;
           return page;
         }
-        if (!result || page.rows.some(row => reportPhone(row?.member_num) === agent.crmIndiaVoiceAgentNumber)) result = page;
+        if (!result || page.rows.some(row => belongsToMember(row, agent))) result = page;
       } catch (error) {
         if (!progress.historical || !error.report) throw error;
         failure = error;
@@ -104,16 +115,16 @@ function createSync({ post = axios.post, staff = Staff, save = recordReport, env
   }
 
   async function readPage(agent, page, progress) {
-    const { rows, total } = page === 1 ? await firstPage(agent, progress) :
+    const { rows, total, memberOnly } = page === 1 ? await firstPage(agent, progress) :
       await requestPage(agent, page, progress.lookup || { deskphone: progress.lines[0] }, progress.historical);
     const offset = env.BDFX_INDIAVOICE_REPORT_UTC_OFFSET || "+05:30";
     const current = now();
     const since = progress.historical ? history.since : undefined;
     let saved = 0;
     let verified = 0;
-    const matched = rows.filter(row => belongsToLine(row, agent, progress.lines));
+    const matched = rows.filter(row => belongsToLine(row, agent, progress.lines, memberOnly));
     for (const row of matched) {
-      const report = callReport(row, agent, offset, current, { since, lines: progress.lines });
+      const report = callReport(row, agent, offset, current, { since, lines: progress.lines, memberOnly });
       if (!report) continue;
       verified++;
       const fingerprint = createHash("sha256").update(JSON.stringify(report)).digest("hex");
