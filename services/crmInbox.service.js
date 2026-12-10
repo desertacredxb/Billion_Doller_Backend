@@ -4,7 +4,7 @@ const Lead = require("../models/CrmLead");
 const Staff = require("../models/AdminAccount");
 const { CrmError, asId, assertRequestId, ensureCrmIndexes, staffFilter } = require("./crm.service");
 const { deskOf, deskFilter } = require("./crmDeskScope");
-const { whatsappDeskLead } = require("./crmSriLankaDesk.service");
+const { whatsappDeskLead } = require("./crmCountryDesk.service");
 const provider = require("./crmInboxProvider");
 const hour = 3600000;
 const digest = value => crypto.createHash("sha256").update(value).digest("hex");

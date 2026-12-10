@@ -3,7 +3,7 @@ const Staff = require("../models/AdminAccount");
 const Call = require("../models/CrmCall");
 const Lead = require("../models/CrmLead");
 const { ensureCrmIndexes, staffFilter, availableBank, formatLead, recordOutcome, distribute, asId, dataBankCounts } = require("./crm.service");
-const { SRI_LANKA, deskOf, deskFilter } = require("./crmDeskScope");
+const { countryDeskIds, deskOf, deskFilter } = require("./crmDeskScope");
 
 async function allocate(eventKey, requester, session) {
   const event = await Call.findOne({ eventKey, kind: "outcome" }, null, { session })
@@ -41,7 +41,7 @@ async function saveOutcome(principal, id, body) {
 }
 
 async function distributeWithRefills(desk = null) {
-  const pending = { refillState: "pending", refillDesk: desk === SRI_LANKA ? SRI_LANKA : { $ne: SRI_LANKA } };
+  const pending = { refillState: "pending", refillDesk: desk || { $nin: countryDeskIds } };
   if (await Call.exists(pending)) {
     const active = await Staff.distinct("_id", { ...staffFilter, ...deskFilter(desk) });
     const events = await Call.find({ ...pending, refillAgent: { $in: active } }).sort({ occurredAt: 1, _id: 1 })

@@ -8,6 +8,7 @@ const Call = require("../models/CrmCall");
 const Staff = require("../models/AdminAccount");
 const AssignmentLock = require("../models/CrmAssignmentLock");
 const { setLeadEmail, importLeadEmails } = require("../services/crm.service");
+const { mainDesk } = require("../services/crmDeskScope");
 
 const at = new Date("2026-11-12T10:00:00Z");
 const agent = "64a18b33dd4fb15a2b01c001";
@@ -34,7 +35,7 @@ test("email-only imports skip conflicting rows and update only existing blank co
   assert.equal(result.emailsAdded, 1);
   assert.equal(result.rejected.length, 1);
   assert.deepEqual(bulk.mock.calls[0].arguments[0], [{ updateOne: {
-    filter: { phone: "+12025550102", crmDesk: { $ne: "sri_lanka" }, email: { $in: [null, ""] } }, update: { $set: { email: "contact@example.test" } },
+    filter: { phone: "+12025550102", ...mainDesk, email: { $in: [null, ""] } }, update: { $set: { email: "contact@example.test" } },
   } }]);
 });
 

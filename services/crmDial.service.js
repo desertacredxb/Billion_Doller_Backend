@@ -6,7 +6,7 @@ const Lead = require("../models/CrmLead");
 const Staff = require("../models/AdminAccount");
 const indiaVoice = require("./crmIndiaVoice.service");
 const { CrmError, asId, assertRequestId, staffFilter, contactable, bankFilter, ensureCrmIndexes } = require("./crm.service");
-const { SRI_LANKA, mainDesk, deskOf } = require("./crmDeskScope");
+const { countryDesks, mainDesk, deskOf } = require("./crmDeskScope");
 
 async function claimDialPadNumber(phone, assignedTo, request, available) {
   // A client can already have an assigned agent before registration intake creates their lead.
@@ -62,7 +62,8 @@ async function dial(principal, leadId, key, browserUser) {
 
 async function startDial(principal, target, key, browserUser) {
   assertRequestId(key);
-  if (deskOf(principal) === SRI_LANKA) throw new CrmError(409, "Use your Sri Lanka desk dialer to call.");
+  const desk = deskOf(principal);
+  if (desk) throw new CrmError(409, "Use your " + countryDesks[desk].name + " desk dialer to call.");
   const assignedTo = asId(principal.id);
   const agent = await Staff.findOne({ ...staffFilter, ...mainDesk, _id: assignedTo }).select("crmIndiaVoiceDeskphone crmIndiaVoiceAgentNumber crmIndiaVoiceSipUser").lean();
   const provider = "9ance";

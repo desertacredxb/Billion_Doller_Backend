@@ -1,13 +1,23 @@
 const SRI_LANKA = "sri_lanka";
-const mainDesk = { crmDesk: { $ne: SRI_LANKA } };
+const INDONESIA = "indonesia";
+const countryDesks = {
+  [SRI_LANKA]: { name: "Sri Lanka", slug: "sri-lanka", phoneCountry: "LK" },
+  [INDONESIA]: { name: "Indonesia", slug: "indonesia", phoneCountry: "ID" },
+};
+const countryDeskIds = Object.keys(countryDesks);
+const mainDesk = { crmDesk: { $nin: countryDeskIds } };
+
+function isCountryDesk(desk) {
+  return typeof desk === "string" && Object.hasOwn(countryDesks, desk);
+}
 
 function deskOf(principal, requestedDesk) {
-  if (principal.adminRole === "owner") return requestedDesk === SRI_LANKA ? SRI_LANKA : null;
-  return principal.crmDesk === SRI_LANKA ? SRI_LANKA : null;
+  const desk = principal.adminRole === "owner" ? requestedDesk : principal.crmDesk;
+  return isCountryDesk(desk) ? desk : null;
 }
 
 function deskFilter(desk) {
-  return desk === SRI_LANKA ? { crmDesk: SRI_LANKA } : mainDesk;
+  return isCountryDesk(desk) ? { crmDesk: desk } : mainDesk;
 }
 
-module.exports = { SRI_LANKA, mainDesk, deskOf, deskFilter };
+module.exports = { SRI_LANKA, INDONESIA, countryDesks, countryDeskIds, mainDesk, isCountryDesk, deskOf, deskFilter };

@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { countryDeskIds } = require("../services/crmDeskScope");
 
 const schema = new mongoose.Schema({
   leadId: { type: String, required: true, unique: true, maxlength: 100 },
@@ -7,7 +8,7 @@ const schema = new mongoose.Schema({
   contactName: { type: String, maxlength: 150 },
   email: { type: String, default: "", maxlength: 254 },
   source: { type: String, default: "Upload", maxlength: 4096 },
-  crmDesk: { type: String, enum: ["sri_lanka"] },
+  crmDesk: { type: String, enum: countryDeskIds },
   originalAgent: { type: String, default: "", maxlength: 254 },
   manualDistributionOnly: Boolean,
   assignmentPending: { type: Boolean, default: false },

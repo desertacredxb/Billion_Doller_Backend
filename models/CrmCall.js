@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { countryDeskIds } = require("../services/crmDeskScope");
 
 const schema = new mongoose.Schema({
   eventKey: { type: String, required: true, unique: true, maxlength: 160 },
@@ -16,7 +17,7 @@ const schema = new mongoose.Schema({
   followUpAt: Date,
   refillState: { type: String, enum: ["pending", "assigned"] },
   refillAgent: { type: mongoose.Schema.Types.ObjectId, ref: "AdminAccount" },
-  refillDesk: { type: String, enum: ["sri_lanka"] },
+  refillDesk: { type: String, enum: countryDeskIds },
   refillLead: { type: mongoose.Schema.Types.ObjectId, ref: "CrmLead" },
   attempted: { type: Boolean, default: false },
   connected: { type: Boolean, default: false },

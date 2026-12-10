@@ -6,7 +6,7 @@ const Lead = require("../models/CrmLead");
 const { registrationLead } = require("./crmRegistrationIntake.service");
 const Account = require("../models/account.model");
 const { asId, activeStaff, CrmError, pageNumber, searchFilter, formatLead, transferableLead } = require("./crm.service");
-const { SRI_LANKA, mainDesk, deskOf } = require("./crmDeskScope");
+const { countryDesks, isCountryDesk, mainDesk, deskOf } = require("./crmDeskScope");
 
 const idOf = value => value == null ? null : String(value);
 const binding = ids => ({ $or: [{ registrationUserId: { $in: ids } }, { clientId: { $in: ids } }] });
@@ -56,7 +56,8 @@ async function assign(userId, body) {
     const user = await User.findById(id).select("fullName email phone isVerified residenceCountry country nationality phoneVerifiedAt emailVerifiedAt createdAt +crmAssignedAgent").session(session).lean();
     if (!user) throw new CrmError(404, "User not found.");
     const matches = await Lead.find(binding([id])).select("clientId registrationUserId assignedTo dialRequest crmDesk").limit(2).session(session).lean();
-    if (matches.some(lead => lead.crmDesk === SRI_LANKA)) throw new CrmError(409, "This contact belongs to the Sri Lanka desk.");
+    const countryLead = matches.find(lead => isCountryDesk(lead.crmDesk));
+    if (countryLead) throw new CrmError(409, "This contact belongs to the " + countryDesks[countryLead.crmDesk].name + " desk.");
     if (matches.length > 1 || matches.some(lead => associated(lead) !== String(id))) throw new CrmError(409, "Conflicting CRM links require owner review.");
     let lead = matches[0];
     const current = idOf(user.crmAssignedAgent || lead?.assignedTo);
@@ -105,7 +106,7 @@ async function transfer(principal, leadId, body) {
 async function mine(principal, query) {
   if (principal.adminRole !== "manager" || !principal.permissions?.includes("crm")) throw new CrmError(403, "Staff CRM access required.");
   const page = pageNumber(query.page), limit = 25;
-  if (deskOf(principal) === SRI_LANKA) return { rows: [], total: 0, page, limit };
+  if (deskOf(principal)) return { rows: [], total: 0, page, limit };
   const filter = { crmAssignedAgent: asId(principal.id), ...searchFilter(query.search, ["fullName", "email", "phone"]) };
   const [rows, total] = await Promise.all([
     User.find(filter).select("fullName email phone").sort({ fullName: 1, _id: 1 }).skip((page - 1) * limit).limit(limit).lean(),

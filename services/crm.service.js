@@ -2,7 +2,7 @@ const { formerAgents, rememberAgents, invalidateAgents } = require("./crmContact
 const { createHash, randomUUID } = require("node:crypto");
 const mongoose = require("mongoose");
 const { canAssignCrm } = require("./adminPolicy");
-const { SRI_LANKA, mainDesk, deskOf, deskFilter } = require("./crmDeskScope");
+const { countryDesks, countryDeskIds, isCountryDesk, mainDesk, deskOf, deskFilter } = require("./crmDeskScope");
 const Lead = require("../models/CrmLead");
 const Call = require("../models/CrmCall");
 const AssignmentLock = require("../models/CrmAssignmentLock");
@@ -34,7 +34,7 @@ const savedRemarkFilter = { lastOutcome: { $type: "string", $ne: "" } };
 const registeredLeadFilter = { registeredAt: { $type: "date" } };
 const bankFilter = { ...unassignedFilter, ...mainDesk, manualDistributionOnly: { $ne: true } };
 function availableBank(desk) {
-  return desk === SRI_LANKA ? { ...unassignedFilter, ...deskFilter(desk), manualDistributionOnly: { $ne: true } } : bankFilter;
+  return { ...bankFilter, ...deskFilter(desk) };
 }
 const objectIdPattern = /^[a-f\d]{24}$/i;
 const requestIdPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
@@ -76,7 +76,7 @@ function staffScope(principal, scope, requestedDesk) {
 }
 
 function canViewTeam(principal, scope) {
-  if (principal.adminRole !== "owner" && deskOf(principal) === SRI_LANKA) return false;
+  if (principal.adminRole !== "owner" && deskOf(principal)) return false;
   if (scope === "team" && principal.adminRole === "manager" && principal.permissions?.includes("crm") &&
       principal.permissions.includes("crm_data_bank")) return true;
   return principal.adminRole === "owner" || (principal.permissions?.includes("crm_view") && !principal.permissions.includes("crm"));
@@ -159,12 +159,16 @@ async function insertNew(model, operations) {
 
 async function syncRegisteredLeads(registrations) {
   if (!registrations.length) return 0;
+  const manualAgentIds = registrations.map(row => row.manualAgent).filter(Boolean);
+  const indiaAgents = new Set(manualAgentIds.length ? (await Staff.distinct("_id", { ...staffFilter, ...mainDesk,
+    _id: { $in: manualAgentIds } })).map(String) : []);
   const now = new Date();
   const inserted = await insertNew(Lead, registrations.map(({ userId, phone, name, registeredAt, accountOpened, manualAgent }) => ({
     updateOne: {
       filter: { phone, registrationUserId: { $in: [null, userId] }, clientId: { $in: [null, userId] } },
       update: {
-        $setOnInsert: { leadId: "BDFX-" + randomUUID(), phone, name: clean(name, 150), source: "Website registration", createdAt: now, updatedAt: now, ...(manualAgent ? { assignedTo: manualAgent, assignedAt: now } : {}) },
+        $setOnInsert: { leadId: "BDFX-" + randomUUID(), phone, name: clean(name, 150), source: "Website registration", createdAt: now, updatedAt: now,
+          ...(indiaAgents.has(String(manualAgent)) ? { assignedTo: manualAgent, assignedAt: now } : {}) },
         $set: { registrationUserId: userId, registrationName: clean(name, 150), registeredAt, accountOpened },
       },
       upsert: true,
@@ -391,17 +395,24 @@ async function reconcileAttemptedLeads(leadIds, { calls = Call, leads = Lead } =
   return corrected;
 }
 
-async function progress(staff, date, now = new Date(), aliases = []) {
+async function progress(staff, date, now = new Date(), aliases = [], desk = null) {
   const ids = staff.map(agent => agent._id);
   const activeIds = new Set(ids.map(String));
   const lookupIds = ids.concat(aliases.filter(alias => activeIds.has(String(alias.current))).map(alias => alias.previous));
   const [queues, counts, pickups] = await Promise.all([
     Lead.aggregate([
-      { $match: { assignedTo: { $in: ids }, ...readyFilter(now) } },
+      { $match: { ...deskFilter(desk), assignedTo: { $in: ids }, ...readyFilter(now) } },
       { $group: { _id: "$assignedTo", ready: { $sum: 1 } } },
     ]),
     Call.aggregate([
-      { $match: { agent: { $in: ids }, occurredAt: { $gte: date.start, $lt: date.end } } },
+      { $match: { agent: { $in: ids }, occurredAt: { $gte: date.start, $lt: date.end },
+        ...(desk ? { kind: "outcome" } : { refillDesk: { $nin: countryDeskIds } }) } },
+      // Match older outcomes using their lead when the event predates desk-specific refills.
+      ...(desk ? [
+        { $lookup: { from: Lead.collection.name, localField: "lead", foreignField: "_id", as: "leadDesk",
+          pipeline: [{ $project: { crmDesk: 1 } }] } },
+        { $match: { $or: [{ refillDesk: desk }, { refillDesk: null, "leadDesk.crmDesk": desk }] } },
+      ] : []),
       { $group: {
         _id: "$agent",
         verified: { $sum: { $cond: [{ $and: [{ $in: ["$kind", ["hashmi", "indiavoice"]] }, "$attempted"] }, 1, 0] } },
@@ -411,7 +422,7 @@ async function progress(staff, date, now = new Date(), aliases = []) {
         talkSeconds: { $sum: { $cond: [{ $in: ["$kind", ["hashmi", "indiavoice"]] }, "$talkSeconds", 0] } },
       } },
     ]),
-    confirmedCounts(date.start, date.end, lookupIds, aliases),
+    desk ? [] : confirmedCounts(date.start, date.end, lookupIds, aliases),
   ]);
   const byQueue = new Map(queues.map(item => [String(item._id), item.ready]));
   const byCall = new Map(counts.map(item => [String(item._id), item]));
@@ -420,7 +431,7 @@ async function progress(staff, date, now = new Date(), aliases = []) {
     const key = String(agent._id);
     const { verified = 0, kinds = [], logged = 0, talkSeconds = 0, lastActivityAt = null } = byCall.get(key) || {};
     const { unique = 0, repeats = 0, unresolved = 0 } = byPickup.get(key) || {};
-    const dialer = agent.crmDesk === SRI_LANKA ? "external" : "9ance";
+    const dialer = isCountryDesk(agent.crmDesk) ? "external" : "9ance";
     const dialerMapped = dialer === "9ance" && Boolean(indiaVoiceConfigured() && agent.crmIndiaVoiceDeskphone && agent.crmIndiaVoiceAgentNumber);
     const providerReported = kinds.includes("indiavoice");
     return [key, { ready: byQueue.get(key) || 0, verified, connected: unique + repeats + unresolved,
@@ -437,8 +448,8 @@ function planAssignments(staff, stats, available) {
 async function distribute(desk = null) {
   const now = new Date();
   const token = randomUUID();
-  const isSriLanka = desk === SRI_LANKA;
-  const lock = { _id: isSriLanka ? "sri-lanka-leads" : "leads" };
+  const country = isCountryDesk(desk) ? countryDesks[desk] : null;
+  const lock = { _id: country ? country.slug + "-leads" : "leads" };
   try {
     await AssignmentLock.updateOne({ ...lock, expiresAt: { $lte: now } },
       { $set: { token, expiresAt: new Date(+now + 60_000) } }, { upsert: true });
@@ -447,10 +458,10 @@ async function distribute(desk = null) {
     throw error;
   }
   try {
-    const staff = isSriLanka ? await activeStaff(false, desk) : await activeStaff(true);
+    const staff = await activeStaff(!country, desk);
     if (!staff.length) return { assigned: 0 };
     const keys = staffKeys(staff);
-    const aliasUpdates = isSriLanka ? [] : [...keys].flatMap(([key, agent]) => agent ? [{
+    const aliasUpdates = country ? [] : [...keys].flatMap(([key, agent]) => agent ? [{
       updateMany: {
         filter: { ...mainDesk, assignedTo: null, assignmentPending: true, originalAgent: key, ...contactable },
         update: [{ $set: { assignedTo: agent._id, assignmentPending: false, assignedAt: { $ifNull: ["$assignedAt", now] } } }],
@@ -510,13 +521,24 @@ async function dataBankCounts(assignedTo = null, session, desk = null) {
   return { ...summary, available, autoAvailable: available - reserved };
 }
 
-async function overview(principal, day, scope) {
+async function teamDataBanks() {
+  return Promise.all([null, ...countryDeskIds].map(async desk => {
+    const filter = deskFilter(desk);
+    const [total, available] = await Promise.all([
+      Lead.countDocuments(filter),
+      Lead.countDocuments({ ...filter, ...unassignedFilter, lastOutcome: null }),
+    ]);
+    return { desk: desk || "india", total, available };
+  }));
+}
+
+async function overview(principal, day, scope, requestedDesk) {
   const date = dubaiDay(day);
   const owner = principal.adminRole === "owner";
-  const desk = deskOf(principal);
-  const team = canViewTeam(principal) || (desk !== SRI_LANKA && principal.permissions?.includes("crm_team") && !principal.permissions.includes("crm"));
+  const desk = deskOf(principal, requestedDesk);
+  const team = canViewTeam(principal) || (!desk && principal.permissions?.includes("crm_team") && !principal.permissions.includes("crm"));
   const teamBank = team || canViewTeam(principal, scope);
-  const callerWithTeamReport = desk !== SRI_LANKA && principal.adminRole === "manager" && principal.permissions?.includes("crm") && principal.permissions.includes("crm_team");
+  const callerWithTeamReport = !desk && principal.adminRole === "manager" && principal.permissions?.includes("crm") && principal.permissions.includes("crm_team");
   const teamMetrics = team || callerWithTeamReport;
   const staff = teamMetrics ? await activeStaff(false, desk) : await Staff.find({ ...staffFilter, ...deskFilter(desk), _id: principal.id })
     .select("_id fullName email permissions archivedAt crmDesk crmTargets crmIndiaVoiceDeskphone crmIndiaVoiceAgentNumber crmIndiaVoiceSipUser crmIndiaVoiceExtension").lean();
@@ -526,10 +548,10 @@ async function overview(principal, day, scope) {
   const eligible = new Map(callingStaff(staff, roster, date.day, aliases).map(agent => [String(agent._id), dailyCallingTarget(agent)]));
   const ids = staff.map(agent => agent._id);
   const [stats, bank, pending, followUps, shifts, bankAgents] = await Promise.all([
-    progress(staff, date, new Date(), aliases),
+    progress(staff, date, new Date(), aliases, desk),
     dataBankCounts(teamBank ? null : asId(principal.id), undefined, desk),
     teamBank ? Lead.countDocuments({ ...deskFilter(desk), assignmentPending: true, ...contactable }) : null,
-    teamMetrics ? countFollowUps(ids, date, new Date()) : [],
+    teamMetrics ? countFollowUps(ids, date, new Date(), desk) : [],
     attendance.report(ids, date),
     teamBank && !teamMetrics ? Staff.find({ ...staffFilter, ...deskFilter(desk) }).select("_id fullName email").sort({ fullName: 1, _id: 1 }).lean() : null,
   ]);
@@ -557,15 +579,15 @@ async function overview(principal, day, scope) {
     ...(callerWithTeamReport && { teamReportAgents: staff.map(reportRow), teamTargetsOnly }),
     agents: workspaceStaff.map(agent => ({
       ...reportRow(agent),
-      ...(agent.crmIndiaVoiceSipUser && (owner || !team) ? { indiaVoiceSipUser: agent.crmIndiaVoiceSipUser } : {}),
-      ...(owner ? { indiaVoiceDeskphone: agent.crmIndiaVoiceDeskphone || "", indiaVoiceExtension: agent.crmIndiaVoiceExtension || "", indiaVoiceAgentNumber: agent.crmIndiaVoiceAgentNumber || "" } : {}),
+      ...(!desk && agent.crmIndiaVoiceSipUser && (owner || !team) ? { indiaVoiceSipUser: agent.crmIndiaVoiceSipUser } : {}),
+      ...(owner && !desk ? { indiaVoiceDeskphone: agent.crmIndiaVoiceDeskphone || "", indiaVoiceExtension: agent.crmIndiaVoiceExtension || "", indiaVoiceAgentNumber: agent.crmIndiaVoiceAgentNumber || "" } : {}),
     })),
   };
 }
 
-function countFollowUps(ids, date, now) {
+function countFollowUps(ids, date, now, desk = null) {
   return Lead.aggregate([
-    { $match: { assignedTo: { $in: ids }, status: "follow_up", followUpAt: { $type: "date" }, ...contactable } },
+    { $match: { ...deskFilter(desk), assignedTo: { $in: ids }, status: "follow_up", followUpAt: { $type: "date" }, ...contactable } },
     { $group: { _id: "$assignedTo",
       overdue: { $sum: { $cond: [{ $lte: ["$followUpAt", now] }, 1, 0] } },
       laterToday: { $sum: { $cond: [{ $and: [{ $gt: ["$followUpAt", now] }, { $lt: ["$followUpAt", date.end] }] }, 1, 0] } },
@@ -575,7 +597,7 @@ function countFollowUps(ids, date, now) {
 
 async function followUpReport(now = new Date()) {
   const date = dubaiDay(undefined, now);
-  const staff = await activeStaff();
+  const staff = await activeStaff(false, null);
   const ids = staff.map(agent => agent._id);
   const [stats, followUps, dataBank] = await Promise.all([
     progress(staff, date, now),
@@ -803,7 +825,7 @@ async function recordOutcome(principal, leadId, body, session) {
   const recipient = principal.adminRole === "owner" ? current.assignedTo : agent;
   const fields = { kind: "outcome", agent, lead: id, occurredAt: new Date(), outcome, note: clean(body.note, 1500), followUpAt,
     ...(recipient ? { refillState: "pending", refillAgent: recipient,
-      ...(current.crmDesk === SRI_LANKA && { refillDesk: SRI_LANKA }) } : {}) };
+      ...(isCountryDesk(current.crmDesk) && { refillDesk: current.crmDesk }) } : {}) };
   if (REMINDER_OUTCOMES.has(outcome) && followUpAt <= fields.occurredAt &&
       !await Call.exists({ eventKey: key, lead: id, agent, followUpAt, outcome })) {
     throw new CrmError(400, "Choose a future callback time in Dubai.");
@@ -835,4 +857,4 @@ async function history(principal, id, scope, desk) {
 }
 
 module.exports = { transferableLead, activeStaff, unassignedFilter, bankFilter, availableBank, formatLead, TARGET, CrmError, staffFilter, hashmiAgentPattern, contactable, asId, assertRequestId, dubaiDay, staffScope, pageNumber, searchFilter, ensureCrmIndexes, insertNew, importLeads, importOutcomes, syncRegisteredLeads,
-  reconcileAttemptedLeads, distribute, overview, dataBankCounts, followUpReport, listLeads, listClients, renameLead, setLeadEmail, transferLead, setReminder, importLeadEmails, assignedLeadByPhone, recordOutcome, history, planAssignments };
+  reconcileAttemptedLeads, distribute, overview, teamDataBanks, dataBankCounts, followUpReport, listLeads, listClients, renameLead, setLeadEmail, transferLead, setReminder, importLeadEmails, assignedLeadByPhone, recordOutcome, history, planAssignments };

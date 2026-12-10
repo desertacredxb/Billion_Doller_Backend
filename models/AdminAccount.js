@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { countryDeskIds } = require("../services/crmDeskScope");
 const { PERMISSIONS } = require("../services/adminPolicy");
 
 const schema = new mongoose.Schema({
@@ -7,7 +8,7 @@ const schema = new mongoose.Schema({
   role: { type: String, enum: ["owner", "manager"], default: "manager" },
   enabled: { type: Boolean, default: true },
   permissions: [{ type: String, enum: PERMISSIONS }],
-  crmDesk: { type: String, enum: ["sri_lanka"] },
+  crmDesk: { type: String, enum: countryDeskIds },
   crmTargets: {
     dailyCalls: { type: Number, min: 1 },
     joiningDate: String,

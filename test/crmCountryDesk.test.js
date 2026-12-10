@@ -3,7 +3,8 @@ const assert = require("node:assert/strict");
 const mongoose = require("mongoose");
 const Staff = require("../models/AdminAccount");
 const Lead = require("../models/CrmLead");
-const { dialableVoigerLead, importDeskLeads, moveToDesk, sriLankaPhone, whatsappDeskLead } = require("../services/crmSriLankaDesk.service");
+const { dialableVoigerLead, importDeskLeads, moveToDesk, deskPhone, whatsappDeskLead } = require("../services/crmCountryDesk.service");
+const { INDONESIA, SRI_LANKA, mainDesk } = require("../services/crmDeskScope");
 
 const id = "64a18b33dd4fb15a2b01c001";
 const session = { id: "desk-transaction" };
@@ -29,21 +30,21 @@ test("moving an active agent releases only old assignments and retains their rec
     assert.deepEqual(update, { $set: { crmDesk: "sri_lanka" }, $inc: { crmContactRevision: 1 } });
     assert.equal(options.session, session);
   });
-  assert.deepEqual(await moveToDesk(id), { released: 3 });
+  assert.deepEqual(await moveToDesk(id, SRI_LANKA), { released: 3 });
 });
 
 test("Sri Lanka import accepts national numbers and assigns only new leads in the selected desk", async t => {
-  assert.equal(sriLankaPhone("077 123 4567"), "+94771234567");
-  assert.equal(sriLankaPhone("0094771234567"), "+94771234567");
-  assert.equal(sriLankaPhone("+12025550101"), "+12025550101");
-  assert.equal(sriLankaPhone("invalid"), null);
+  assert.equal(deskPhone("077 123 4567", SRI_LANKA), "+94771234567");
+  assert.equal(deskPhone("0094771234567", SRI_LANKA), "+94771234567");
+  assert.equal(deskPhone("+12025550101", SRI_LANKA), "+12025550101");
+  assert.equal(deskPhone("invalid", SRI_LANKA), null);
   t.mock.method(Staff, "exists", async filter => {
     assert.equal(filter.crmDesk, "sri_lanka");
     return { _id: id };
   });
   t.mock.method(Lead.collection, "createIndex", async () => "crm-test-index");
   t.mock.method(Lead, "updateMany", async filter => {
-    assert.deepEqual(filter.crmDesk, { $ne: "sri_lanka" });
+    assert.deepEqual(filter.crmDesk, mainDesk.crmDesk);
     assert.equal(filter.assignedTo, null);
     assert.equal(filter.registrationUserId, null);
     return { modifiedCount: 0 };
@@ -59,12 +60,44 @@ test("Sri Lanka import accepts national numbers and assigns only new leads in th
     return { upsertedCount: 1 };
   });
   t.mock.method(Lead, "countDocuments", async () => 1);
-  const data = await importDeskLeads(id, [
+  const data = await importDeskLeads(SRI_LANKA, id, [
     { phone: "0771234567", name: "Test lead" }, { phone: "+94771234567" },
     { phone: "+94771234568" }, { phone: "invalid" },
   ]);
   assert.deepEqual(data, { imported: 1, moved: 0, assigned: 1, otherDesk: 1, duplicates: 2,
-    rejected: [{ row: 5, reason: "Enter a valid phone number in Sri Lanka local or international format." }] });
+    rejected: [{ row: 5, reason: "Enter a valid Sri Lanka phone number in local or international format." }] });
+});
+
+test("Indonesia data bank accepts local and international Indonesian numbers without any agent assigned", async t => {
+  assert.equal(deskPhone("0812 3456 7890", INDONESIA), "+6281234567890");
+  assert.equal(deskPhone("+94771234567", INDONESIA), null);
+  const staff = t.mock.method(Staff, "exists", async () => { throw new Error("Bank import must not assign an agent."); });
+  t.mock.method(Lead.collection, "createIndex", async () => "crm-test-index");
+  t.mock.method(Lead, "updateMany", async (filter, update) => {
+    assert.deepEqual(filter.crmDesk, mainDesk.crmDesk);
+    assert.equal(filter.assignedTo, null);
+    assert.equal(update.$set.crmDesk, INDONESIA);
+    return { modifiedCount: 0 };
+  });
+  t.mock.method(Lead, "bulkWrite", async operations => {
+    assert.equal(operations.length, 1);
+    const record = operations[0].updateOne.update.$setOnInsert;
+    assert.equal(record.phone, "+6281234567890");
+    assert.equal(record.crmDesk, INDONESIA);
+    assert.equal(record.source, "Indonesia · Excel / CSV");
+    assert.equal(record.assignedTo, null);
+    return { upsertedCount: 1 };
+  });
+  t.mock.method(Lead, "countDocuments", async filter => {
+    assert.deepEqual(filter.crmDesk, { $ne: INDONESIA });
+    return 0;
+  });
+  const result = await importDeskLeads(INDONESIA, null, [
+    { phone: "081234567890" }, { phone: "006281234567890" }, { phone: "+94771234567" },
+  ]);
+  assert.equal(staff.mock.callCount(), 0);
+  assert.deepEqual(result, { imported: 1, moved: 0, assigned: 0, otherDesk: 0, duplicates: 1,
+    rejected: [{ row: 4, reason: "Enter a valid Indonesia phone number in local or international format." }] });
 });
 
 test("a waiting Sri Lanka agent receives a fresh lead from the Sri Lanka Data Bank only", async t => {
