@@ -5,8 +5,9 @@ const { normalizeEmail } = require("../utils/registrationIdentity");
 const Lead = require("../models/CrmLead");
 const Staff = require("../models/AdminAccount");
 const { rememberAgents } = require("./crmContactPrivacy");
-const { activeStaff, asId, availableBank, CrmError, ensureCrmIndexes, insertNew, staffFilter } = require("./crm.service");
+const { activeStaff, asId, availableBank, CrmError, dubaiDay, ensureCrmIndexes, insertNew, staffFilter } = require("./crm.service");
 const { SRI_LANKA, countryDesks, mainDesk, deskOf } = require("./crmDeskScope");
+const { callingMembershipChange } = require("./crmTargetRoster");
 
 function deskPhone(value, desk) {
   if (typeof value !== "string" || value.length > 50) return null;
@@ -30,7 +31,8 @@ async function deskAgents(desk) {
 async function moveToDesk(agentId, desk) {
   const id = asId(agentId);
   return mongoose.connection.transaction(async session => {
-    const agent = await Staff.findOne({ ...staffFilter, _id: id }).select("crmDesk").session(session).lean();
+    const agent = await Staff.findOne({ ...staffFilter, _id: id })
+      .select("crmDesk permissions enabled archivedAt createdAt crmTargets crmCallingMemberships").session(session).lean();
     if (!agent) throw new CrmError(404, "Choose an active CRM agent.");
     const oldQueue = { crmDesk: { $ne: desk }, assignedTo: id };
     const callCutoff = new Date(Date.now() - 45000);
@@ -44,7 +46,9 @@ async function moveToDesk(agentId, desk) {
       ...rememberAgents([id]),
     }, { session });
     if (agent.crmDesk !== desk || released) {
-      await Staff.updateOne({ _id: id }, { $set: { crmDesk: desk }, $inc: { crmContactRevision: 1 } }, { session });
+      const windows = callingMembershipChange(agent, { ...agent, crmDesk: desk }, dubaiDay().day);
+      const changes = { crmDesk: desk, ...(windows && { crmCallingMemberships: windows }) };
+      await Staff.updateOne({ _id: id }, { $set: changes, $inc: { crmContactRevision: 1 } }, { session });
     }
     return { released };
   });

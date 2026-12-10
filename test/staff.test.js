@@ -62,6 +62,33 @@ test("changing manager access clears pending challenges and invalidates existing
   assert.equal(res.data.data.enabled, false);
 });
 
+test("disabling and re-enabling a caller closes and reopens their quota on the Dubai effective day", async t => {
+  const Shift = require("../models/CrmShift");
+  t.mock.method(Shift, "updateMany", async () => ({}));
+  let date = new Date("2026-12-11T20:01:00Z");
+  let account = { ...manager(), permissions: ["crm"], crmContactRevision: 3, crmDesk: "sri_lanka", createdAt: new Date("2026-12-05T00:00:00Z") };
+  const controller = createController({ now: () => date, admins: {
+    findOne: () => ({ lean: async () => account }),
+    findOneAndUpdate(filter, update) {
+      assert.equal(filter.authVersion, account.authVersion);
+      assert.equal(filter.crmContactRevision, account.crmContactRevision);
+      account = { ...account, ...update.$set, authVersion: account.authVersion + 1 };
+      return { select: async () => account };
+    },
+  } });
+  const setEnabled = async enabled => {
+    const res = response();
+    await controller.update({ principal: { id: ownerId, adminRole: "owner" }, params: { id: managerId }, body: { enabled } }, res, error => { throw error; });
+    assert.equal(res.code, 200);
+  };
+  await setEnabled(false);
+  const first = { desk: "sri_lanka", from: "2026-12-05", until: "2026-12-12" };
+  assert.deepEqual(account.crmCallingMemberships, [first]);
+  date = new Date("2026-12-14T01:00:00Z");
+  await setEnabled(true);
+  assert.deepEqual(account.crmCallingMemberships, [first, { desk: "sri_lanka", from: "2026-12-14" }]);
+});
+
 test("configured bootstrap managers get separate identities without passwords or emails, and restarts preserve disabled status", async () => {
   const { createBootstrap } = require("../services/adminBootstrap.service");
   const state = { row: null, entries: [] };

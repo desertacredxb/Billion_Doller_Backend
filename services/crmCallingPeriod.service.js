@@ -1,15 +1,15 @@
 const axios = require("axios");
 const { ownerEmails } = require("./adminPolicy");
 const Staff = require("../models/AdminAccount");
-const { CrmError, dubaiDay, staffFilter } = require("./crm.service");
+const { CrmError, dubaiDay } = require("./crm.service");
 const { confirmedCounts } = require("./crmConnected.service");
-const { readCallingRoster, callingStaff, resolveAliases, dailyCallingTarget } = require("./crmTargetRoster");
+const { firstCallingDay, readCallingRoster, callingStaff, resolveAliases, dailyCallingTarget, callingMemberships } = require("./crmTargetRoster");
 const { deskOf, deskFilter } = require("./crmDeskScope");
 
-const firstCycle = "2026-11-21";
 const scheduleUrl = "https://n8n.srv2093676.hstgr.cloud/webhook/bdfx-calling-schedule";
 const scheduleCache = new Map();
 const reportCache = new Map();
+const dayMs = 86_400_000;
 
 function monthDay(day, offset, date) {
   const [year, month] = day.split("-").map(Number);
@@ -63,6 +63,40 @@ function matchedSchedule(agent, schedules) {
 
 const targetFields = ["monthlyTarget", "pending", "targetToDate", "shortToDate", "dayTarget", "dayShort"];
 
+function reportDates(from, until) {
+  const days = [];
+  const end = Date.parse(until);
+  for (let time = Date.parse(from); time <= end; time += dayMs) {
+    days.push(new Date(time).toISOString().slice(0, 10));
+  }
+  return days;
+}
+
+function scheduledTargets(days, through, windows, schedule, quota) {
+  if (!windows.length) return { monthlyTarget: null, targetToDate: null, dayTarget: null };
+  const activeDays = days.filter(day => windows.some(window => window.from <= day && (!window.until || day < window.until)));
+  const wholePeriod = !!schedule && activeDays.length === days.length;
+  let workdays = 0;
+  let workdaysToDate = 0;
+  let dayTarget = 0;
+  let provisional = false;
+  for (const day of activeDays) {
+    const planned = schedule?.workdays?.[day];
+    const known = [0, 0.5, 1].includes(planned);
+    const fraction = known ? planned : 1;
+    if (!known && (!wholePeriod || day === through)) provisional = true;
+    workdays += fraction;
+    if (day <= through) workdaysToDate += fraction;
+    if (day === through) dayTarget = fraction * quota;
+  }
+  return {
+    monthlyTarget: (wholePeriod ? schedule.scheduledDays : workdays) * quota,
+    targetToDate: (wholePeriod ? schedule.scheduledToDate : workdaysToDate) * quota,
+    dayTarget,
+    ...(provisional && { provisional }),
+  };
+}
+
 async function readTeamPeriod(from, through, until, desk) {
   const roster = readCallingRoster();
   const aliases = await resolveAliases(roster.aliases);
@@ -84,18 +118,23 @@ async function readTeamPeriod(from, through, until, desk) {
     }
     totals.set(key, counts);
   }
-  const filter = { ...deskFilter(desk), archivedAt: null, email: { $nin: ownerEmails() }, $or: [staffFilter, { _id: { $in: [...totals.keys()] } }] };
-  const staff = await Staff.find(filter).select("_id fullName email permissions crmTargets").sort({ fullName: 1, _id: 1 }).lean();
-  const eligible = callingStaff(staff, roster, through, aliases);
-  const rows = eligible.map(agent => {
+  const teamDesk = desk || "india";
+  const filter = { role: "manager", invitedBy: { $ne: null }, email: { $nin: ownerEmails() }, $or: [
+    { "crmCallingMemberships.desk": teamDesk },
+    { ...deskFilter(desk), $or: [{ permissions: "crm" }, { _id: { $in: [...totals.keys()] } }] },
+  ] };
+  const staff = await Staff.find(filter).select("_id fullName email permissions enabled createdAt disabledAt archivedAt crmDesk crmTargets crmCallingMemberships")
+    .sort({ fullName: 1, _id: 1 }).lean();
+  const eligible = callingStaff(staff, roster, through, aliases, { includeHistory: true });
+  const dates = reportDates(from, until);
+  const rows = eligible.flatMap(agent => {
     const id = String(agent._id), counts = totals.get(id) || emptyCounts;
+    const windows = callingMemberships(agent).filter(window => window.desk === teamDesk && window.from <= through && (!window.until || window.until > from));
+    if (!windows.length && !totals.has(id)) return [];
     const schedule = matchedSchedule(agent, schedules);
-    const target = dailyCallingTarget(agent);
-    const monthlyTarget = schedule ? schedule.scheduledDays * target : null;
-    const targetToDate = schedule ? schedule.scheduledToDate * target : null;
-    const fraction = schedule?.workdays?.[through];
-    const dayTarget = [0, 0.5, 1].includes(fraction) ? fraction * target : null;
-    return { id, name: agent.fullName || agent.email, ...counts, monthlyTarget, targetToDate, dayTarget,
+    const targets = scheduledTargets(dates, through, windows, schedule, dailyCallingTarget(agent));
+    const { monthlyTarget, targetToDate, dayTarget } = targets;
+    return { id, name: agent.fullName || agent.email, ...counts, ...targets,
       pending: monthlyTarget === null ? null : Math.max(0, monthlyTarget - counts.unique),
       shortToDate: targetToDate === null ? null : Math.max(0, targetToDate - counts.unique),
       dayShort: dayTarget === null ? null : Math.max(0, dayTarget - counts.dayUnique),
@@ -103,9 +142,11 @@ async function readTeamPeriod(from, through, until, desk) {
   });
   const teamTotals = { ...emptyCounts, monthlyTarget: null, pending: null, shortToDate: null, targetToDate: null,
     dayTarget: null, dayShort: null, scheduled: 0, accounts: rows.length };
+  if (!rows.length) for (const key of targetFields) teamTotals[key] = 0;
   for (const row of rows) {
     for (const key of Object.keys(emptyCounts)) teamTotals[key] += row[key];
-    if (row.monthlyTarget !== null) teamTotals.scheduled++;
+    if (row.provisional) teamTotals.provisional = true;
+    if (row.monthlyTarget !== null && !row.provisional) teamTotals.scheduled++;
     for (const key of targetFields) {
       if (row[key] !== null) teamTotals[key] = (teamTotals[key] || 0) + row[key];
     }
@@ -121,7 +162,7 @@ async function callingPeriod(principal, requestedStart, through, period, request
   const calendar = period === "calendar";
   const from = calendar ? monthDay(through, 0, 1) : monthDay(through, offset, 21);
   const until = calendar ? monthDay(through, 1, 0) : monthDay(through, offset + 1, 20);
-  if ((requestedStart && requestedStart !== from) || from < firstCycle || through > dubaiDay().day) {
+  if ((requestedStart && requestedStart !== from) || from < firstCallingDay || through > dubaiDay().day) {
     throw new CrmError(400, "Choose a reporting date from 21 November 2026 through today in Dubai.");
   }
   const desk = deskOf(principal, requestedDesk);

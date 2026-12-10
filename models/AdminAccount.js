@@ -9,6 +9,11 @@ const schema = new mongoose.Schema({
   enabled: { type: Boolean, default: true },
   permissions: [{ type: String, enum: PERMISSIONS }],
   crmDesk: { type: String, enum: countryDeskIds },
+  crmCallingMemberships: {
+    type: [{ _id: false, desk: { type: String, enum: ["india", ...countryDeskIds], required: true },
+      from: { type: String, required: true }, until: String }],
+    default: undefined,
+  },
   crmTargets: {
     dailyCalls: { type: Number, min: 1 },
     joiningDate: String,

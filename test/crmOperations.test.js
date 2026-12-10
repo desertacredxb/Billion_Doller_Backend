@@ -328,9 +328,9 @@ test("calling period totals cross Dubai month boundaries and an agent sees their
     if (filter.email?.$in) return { select() { return this; }, lean: async () =>
       [{ _id: previous, email: "old@example.test" }, { _id: me, email: "current@example.test" }] };
     assert.ok(filter.$or);
-    assert.equal(filter.archivedAt, null);
+    assert.equal(filter.$or[0]["crmCallingMemberships.desk"], "india");
     assert.deepEqual(filter.email.$nin, require("../services/adminPolicy").ownerEmails());
-    const roster = [{ _id: me, fullName: "Me" }, { _id: previous, fullName: "Old" },
+    const roster = [{ _id: me, fullName: "Me", permissions: ["crm"], createdAt: new Date("2026-11-01T00:00:00Z") }, { _id: previous, fullName: "Old" },
       { _id: "4", fullName: "Noncaller" }, { _id: "5", email: "ops@example.test" }];
     roster.push({ _id: colleague, fullName: "Former caller" });
     return { select() { return this; }, sort() { return this; }, lean: async () => roster };
@@ -353,4 +353,53 @@ test("calling period totals cross Dubai month boundaries and an agent sees their
   assert.equal(calendar.until, "2026-12-31");
   assert.equal(calendar.rows[0].unique, 4);
   assert.equal(calendar.rows[0].pending, 2111);
+});
+
+test("all three calling reports follow Dubai membership dates and retain completed calls", async t => {
+  const { callingPeriod } = require("../services/crmCallingPeriod.service");
+  const { callingMembershipChange } = require("../services/crmTargetRoster");
+  const Staff = require("../models/AdminAccount");
+  const Call = require("../models/CrmCall");
+  const through = "2026-12-11";
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(through + "T09:00:00Z") });
+  const owner = { adminRole: "owner", id: "000000000000000000000010", permissions: [] };
+  const departed = { _id: "000000000000000000000011", fullName: "Former India caller", permissions: ["crm"], enabled: false,
+    createdAt: new Date("2026-12-01T00:00:00Z"), disabledAt: new Date("2026-12-10T00:00:00Z"), archivedAt: new Date("2026-12-11T00:00:00Z") };
+  const added = { _id: "000000000000000000000012", fullName: "New India caller", permissions: ["crm"], enabled: true,
+    createdAt: new Date("2026-12-11T00:00:00Z"), crmTargets: { dailyCalls: 75 } };
+  const sriLanka = { _id: "000000000000000000000013", fullName: "Transferred caller", permissions: ["crm"], enabled: true,
+    createdAt: new Date("2026-12-05T00:00:00Z"), crmDesk: "sri_lanka" };
+  const indonesia = { ...sriLanka, crmDesk: "indonesia" };
+  indonesia.crmCallingMemberships = callingMembershipChange(sriLanka, indonesia, through);
+  const oldToken = process.env.BDFX_N8N_BUSINESS_REPORT_TOKEN;
+  process.env.BDFX_N8N_BUSINESS_REPORT_TOKEN = "fixture";
+  t.after(() => {
+    if (oldToken === undefined) delete process.env.BDFX_N8N_BUSINESS_REPORT_TOKEN;
+    else process.env.BDFX_N8N_BUSINESS_REPORT_TOKEN = oldToken;
+  });
+  const departedDays = Object.fromEntries(Array.from({ length: 9 }, (_, index) => ["2026-12-0" + (index + 1), 1]));
+  departedDays["2026-12-08"] = 0;
+  departedDays["2026-12-09"] = 0.5;
+  t.mock.method(global, "fetch", async () => ({ ok: true, json: async () => ({ from: "2026-12-01", through, until: "2026-12-31",
+    employees: [{ crmId: departed._id, scheduledDays: 29.5, scheduledToDate: 9.5, workdays: departedDays }],
+  }) }));
+  t.mock.method(Call, "aggregate", async () => [{ _id: { agent: departed._id, day: "2026-12-09" }, unique: 4, repeats: 1, unresolved: 0 }]);
+  t.mock.method(Staff, "find", filter => ({ select() { return this; }, sort() { return this; },
+    lean: async () => filter.email?.$in ? [] : filter.$or[0]["crmCallingMemberships.desk"] === "india" ? [departed, added] : [indonesia],
+  }));
+  const [india, sri, indo] = await Promise.all([
+    callingPeriod(owner, undefined, through, "calendar"),
+    callingPeriod(owner, undefined, through, "calendar", "sri_lanka"),
+    callingPeriod(owner, undefined, through, "calendar", "indonesia"),
+  ]);
+  assert.equal(india.rows[0].unique, 4);
+  assert.equal(india.rows[0].monthlyTarget, 675);
+  assert.equal(india.rows[0].dayTarget, 0);
+  assert.equal(india.teamTotals.monthlyTarget, 2250);
+  assert.equal(india.teamTotals.dayTarget, 75);
+  assert.equal(india.teamTotals.provisional, true);
+  assert.equal(sri.teamTotals.monthlyTarget, 540);
+  assert.equal(sri.teamTotals.dayTarget, 0);
+  assert.equal(indo.teamTotals.monthlyTarget, 1890);
+  assert.equal(indo.teamTotals.dayTarget, 90);
 });
