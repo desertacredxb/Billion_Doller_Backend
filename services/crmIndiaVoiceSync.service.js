@@ -64,19 +64,24 @@ function readPageData(data, page) {
 function createSync({ post = axios.post, staff = Staff, save = recordReport, env = process.env, now = Date.now, log = console } = {}) {
   const state = new Map();
   const history = requestedHistory(env.BDFX_INDIAVOICE_HISTORY_FROM);
+  let historicalAdapter = "http";
   let running = false;
   async function requestPage(agent, page, lookup, historical) {
     const body = new URLSearchParams({ member_num: providerAgentNumber(agent.crmIndiaVoiceAgentNumber), current_page: String(page) });
     if (lookup.deskphone) body.set("deskphone", lookup.deskphone);
     const options = { auth: { username: env.BDFX_INDIAVOICE_API_USERNAME.trim(), password: env.BDFX_INDIAVOICE_API_PASSWORD },
       timeout: 20000, maxRedirects: 0, maxContentLength: 1024 * 1024 };
+    const read = adapter => post(endpoint, body, { ...options, adapter,
+      ...(adapter === "fetch" ? { fetchOptions: { redirect: "error" } } : {}) });
+    const adapter = historical ? historicalAdapter : "fetch";
+    let usedAdapter = adapter;
     let response;
     try {
-      response = await post(endpoint, body, { ...options, adapter: "fetch", fetchOptions: { redirect: "error" } });
+      response = await read(adapter);
     } catch (error) {
       if (!historical || error.response || !["ERR_NETWORK", "ECONNABORTED", "ETIMEDOUT"].includes(error.code)) throw error;
-      // A read can be retried through the Node transport when fetch cannot reach the provider.
-      response = await post(endpoint, body, { ...options, adapter: "http" });
+      usedAdapter = adapter === "http" ? "fetch" : "http";
+      response = await read(usedAdapter);
     }
     const result = readPageData(response.data, page);
     const memberOnly = !lookup.deskphone;
@@ -85,6 +90,7 @@ function createSync({ post = axios.post, staff = Staff, save = recordReport, env
       error.report = { type: "member-scope-mismatch", page, rows: result.rows.length };
       throw error;
     }
+    if (historical) historicalAdapter = usedAdapter;
     return { ...result, memberOnly };
   }
 
