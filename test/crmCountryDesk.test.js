@@ -10,11 +10,13 @@ const id = "64a18b33dd4fb15a2b01c001";
 const session = { id: "desk-transaction" };
 
 test("moving an active agent releases only old assignments and retains their records", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-11T19:59:59Z") });
   t.mock.method(mongoose.connection, "transaction", work => work(session));
   t.mock.method(Staff, "findOne", filter => {
     assert.equal(String(filter._id), id);
     assert.equal(filter.enabled, true);
-    return { select: () => ({ session: () => ({ lean: async () => ({}) }) }) };
+    return { select: () => ({ session: () => ({ lean: async () => ({ enabled: true, permissions: ["crm"],
+      createdAt: new Date("2026-12-02T00:00:00Z") }) }) }) };
   });
   t.mock.method(Lead, "exists", () => ({ session: async () => false }));
   t.mock.method(Lead, "updateMany", async (filter, update, options) => {
@@ -27,7 +29,10 @@ test("moving an active agent releases only old assignments and retains their rec
   });
   t.mock.method(Staff, "updateOne", async (filter, update, options) => {
     assert.equal(String(filter._id), id);
-    assert.deepEqual(update, { $set: { crmDesk: "sri_lanka" }, $inc: { crmContactRevision: 1 } });
+    assert.deepEqual(update, { $set: { crmDesk: "sri_lanka", crmCallingMemberships: [
+      { desk: "india", from: "2026-12-02", until: "2026-12-11" },
+      { desk: "sri_lanka", from: "2026-12-11" },
+    ] }, $inc: { crmContactRevision: 1 } });
     assert.equal(options.session, session);
   });
   assert.deepEqual(await moveToDesk(id, SRI_LANKA), { released: 3 });

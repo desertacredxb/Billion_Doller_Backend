@@ -2,6 +2,7 @@ const AdminAccount = require("../models/AdminAccount");
 const { delegatedCallerFilter, ownerEmails, roleFor, normalizeEmail, PERMISSIONS } = require("../services/adminPolicy");
 const { dubaiDay } = require("../services/crm.service");
 const { clearCallingReports } = require("../services/crmCallingPeriod.service");
+const { callingMembershipChange } = require("../services/crmTargetRoster");
 const { clearSalesReports } = require("../services/crmSalesTargets.service");
 
 function validateManager(body, partial = false) {
@@ -120,7 +121,14 @@ function createController({ admins = AdminAccount, now = () => new Date() } = {}
         try { value = validateManager(req.body, true); } catch (error) { return res.status(400).json({ message: error.message }); }
         if (Object.hasOwn(req.body, "email") || Object.hasOwn(req.body, "role")) return res.status(400).json({ message: "A manager's email and owner role cannot be changed here. Disable the old manager and add a new email if needed." });
         const update = { $set: value, $inc: { authVersion: 1 }, $unset: { challengeId: 1, otpHash: 1, otpExpiresAt: 1, resetPassword: 1 } };
-        if (value.enabled === false) update.$set.disabledAt = now();
+        const changedAt = now();
+        const windows = callingMembershipChange(existing, { ...existing, ...value }, dubaiDay(undefined, changedAt).day);
+        if (windows) {
+          value.crmCallingMemberships = windows;
+          target.authVersion = existing.authVersion ?? { $in: [null, 0] };
+          target.crmContactRevision = existing.crmContactRevision ?? { $in: [null, 0] };
+        }
+        if (value.enabled === false && existing.enabled !== false) update.$set.disabledAt = changedAt;
         else if (value.enabled === true) update.$unset.disabledAt = 1;
         const data = await admins.findOneAndUpdate({ ...target, email: existing.email, archivedAt: null }, update, { new: true, runValidators: true }).select("+passwordHash");
         if (!data) return res.status(404).json({ message: "Manager not found." });
@@ -132,7 +140,7 @@ function createController({ admins = AdminAccount, now = () => new Date() } = {}
         }
         req.auditEvent = value.enabled === false ? "staff.disabled" : "staff.updated";
         req.auditTargetId = String(data._id);
-        req.auditDetails = { changedFields: Object.keys(value).filter(key => key !== "disabledAt"), ...(value.permissions ? { permissions: value.permissions } : {}), ...(Object.hasOwn(value, "enabled") ? { enabled: value.enabled } : {}) };
+        req.auditDetails = { changedFields: Object.keys(value).filter(key => !["disabledAt", "crmCallingMemberships"].includes(key)), ...(value.permissions ? { permissions: value.permissions } : {}), ...(Object.hasOwn(value, "enabled") ? { enabled: value.enabled } : {}) };
         res.json({ data: serialize(data), message: "Manager access updated. Existing sessions and pending sign-in codes have been invalidated." });
       } catch (error) { next(error); }
     },
