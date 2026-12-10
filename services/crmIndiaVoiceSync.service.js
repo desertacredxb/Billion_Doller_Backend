@@ -44,8 +44,10 @@ function requestedHistory(value) {
 
 function readPageData(data, page) {
   const total = Number(data?.total);
-  if (data?.type === "success" && Array.isArray(data.result) && Number(data.current_page) === page &&
-      Number.isSafeInteger(total) && total >= 0) return { rows: data.result, total };
+  if (data?.type === "success" && Number(data.current_page) === page && Number.isSafeInteger(total) && total >= 0) {
+    if (Array.isArray(data.result)) return { rows: data.result, total };
+    if (total === 0 && data.result == null) return { rows: [], total };
+  }
   const error = new Error("Invalid report page");
   error.report = {
     type: ["success", "error", "failed", "fail", "no_records"].includes(data?.type) ? data.type : typeof data,
@@ -60,9 +62,9 @@ function createSync({ post = axios.post, staff = Staff, save = recordReport, env
   const state = new Map();
   const history = requestedHistory(env.BDFX_INDIAVOICE_HISTORY_FROM);
   let running = false;
-  async function requestPage(agent, page, deskphone, historical) {
-    const body = new URLSearchParams({ member_num: providerAgentNumber(agent.crmIndiaVoiceAgentNumber),
-      deskphone, current_page: String(page) });
+  async function requestPage(agent, page, lookup, historical) {
+    const body = new URLSearchParams({ member_num: providerAgentNumber(agent.crmIndiaVoiceAgentNumber), current_page: String(page) });
+    if (lookup.deskphone) body.set("deskphone", lookup.deskphone);
     const options = { auth: { username: env.BDFX_INDIAVOICE_API_USERNAME.trim(), password: env.BDFX_INDIAVOICE_API_PASSWORD },
       timeout: 20000, maxRedirects: 0, maxContentLength: 1024 * 1024 };
     let response;
@@ -77,30 +79,33 @@ function createSync({ post = axios.post, staff = Staff, save = recordReport, env
   }
 
   async function firstPage(agent, progress) {
-    const [primary, alternate] = progress.lines;
-    const deskphone = progress.deskphone || primary;
+    if (progress.lookup) return requestPage(agent, 1, progress.lookup, progress.historical);
+    const lookups = progress.lines.map(deskphone => ({ deskphone }));
+    // Some linked members have records under the provider's member search without a deskphone filter.
+    // Returned rows still need to match both the CRM member number and one of its assigned identifiers.
+    if (progress.historical) lookups.push({});
     let result;
-    try {
-      result = await requestPage(agent, 1, deskphone, progress.historical);
-    } catch (error) {
-      if (!alternate || progress.deskphone || !error.report) throw error;
-      log.warn("CRM IndiaVoice history primary lookup rejected:", error.report);
-    }
-    if (alternate && !progress.deskphone && !result?.rows.some(row => belongsToLine(row, agent, progress.lines))) {
-      const byExtension = await requestPage(agent, 1, alternate, true);
-      if (byExtension.rows.some(row => belongsToLine(row, agent, progress.lines))) {
-        progress.deskphone = alternate;
-        return byExtension;
+    let failure;
+    for (const lookup of lookups) {
+      try {
+        const page = await requestPage(agent, 1, lookup, progress.historical);
+        if (page.rows.some(row => belongsToLine(row, agent, progress.lines))) {
+          progress.lookup = lookup;
+          return page;
+        }
+        if (!result || page.rows.some(row => reportPhone(row?.member_num) === agent.crmIndiaVoiceAgentNumber)) result = page;
+      } catch (error) {
+        if (!progress.historical || !error.report) throw error;
+        failure = error;
       }
-      if (!result) return byExtension;
     }
-    if (result.rows.some(row => belongsToLine(row, agent, progress.lines))) progress.deskphone = deskphone;
+    if (!result) throw failure;
     return result;
   }
 
   async function readPage(agent, page, progress) {
     const { rows, total } = page === 1 ? await firstPage(agent, progress) :
-      await requestPage(agent, page, progress.deskphone || progress.lines[0], progress.historical);
+      await requestPage(agent, page, progress.lookup || { deskphone: progress.lines[0] }, progress.historical);
     const offset = env.BDFX_INDIAVOICE_REPORT_UTC_OFFSET || "+05:30";
     const current = now();
     const since = progress.historical ? history.since : undefined;
@@ -122,11 +127,12 @@ function createSync({ post = axios.post, staff = Staff, save = recordReport, env
     }
     if (saved || !progress.hasPage) log.info("CRM IndiaVoice call history:", saved, "records reconciled from", rows.length, "rows on page", page);
     if (progress.historical && (!progress.hasPage || page > 1 && !progress.completed)) {
-      log.info("CRM IndiaVoice requested replay:", { from: history.day, page, total, rows: rows.length,
+      log.info("CRM IndiaVoice requested replay:", JSON.stringify({ from: history.day, page, total, rows: rows.length,
+        lookup: progress.lookup ? progress.lookup.deskphone ? "deskphone" : "member" : "no match",
         member: rows.filter(row => reportPhone(row?.member_num) === agent.crmIndiaVoiceAgentNumber).length,
         matched: matched.length, clickToCall: matched.filter(row => row.callresult === "Click-to-call").length,
         answered: matched.filter(row => row.callstatus === "ANSWER").length,
-        pickupTimes: matched.filter(row => reportDate(row.LegB_Picked_time, offset)).length, verified, saved });
+        pickupTimes: matched.filter(row => reportDate(row.LegB_Picked_time, offset)).length, verified, saved }));
     }
     progress.hasPage = true;
     // The provider returns 25 rows on each complete page. A changing live first page can overlap the next page.
