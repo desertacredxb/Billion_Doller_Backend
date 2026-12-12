@@ -3,7 +3,7 @@ const Staff = require("../models/AdminAccount");
 const { CrmError, dubaiDay } = require("./crm.service");
 const { confirmedCounts } = require("./crmConnected.service");
 const { firstCallingDay, readCallingRoster, callingStaff, resolveAliases, dailyCallingTarget, callingMemberships } = require("./crmTargetRoster");
-const { deskOf, deskFilter } = require("./crmDeskScope");
+const { deskOf, deskFilter, canViewDeskReports } = require("./crmDeskScope");
 const { callingCycle, readSchedule, matchedSchedule, scheduledFraction } = require("./crmCallingSchedule.service");
 
 const reportCache = new Map();
@@ -86,7 +86,7 @@ async function readTeamPeriod(from, through, until, desk) {
     const schedule = matchedSchedule(agent, scheduleSnapshot?.employees);
     const targets = scheduledTargets(dates, through, windows, schedule, dailyCallingTarget(agent));
     const { monthlyTarget, targetToDate, dayTarget } = targets;
-    return { id, name: agent.fullName || agent.email, ...counts, ...targets,
+    return { id, name: agent.fullName || (desk ? "CRM agent" : agent.email), ...counts, ...targets,
       pending: monthlyTarget === null ? null : Math.max(0, monthlyTarget - counts.unique),
       shortToDate: targetToDate === null ? null : Math.max(0, targetToDate - counts.unique),
       dayShort: dayTarget === null ? null : Math.max(0, dayTarget - counts.dayUnique),
@@ -116,8 +116,9 @@ async function callingPeriod(principal, requestedStart, through, period, request
   if ((requestedStart && requestedStart !== from) || from < firstCallingDay || through > dubaiDay().day) {
     throw new CrmError(400, "Choose a reporting date from 21 November 2026 through today in Dubai.");
   }
-  const desk = deskOf(principal, requestedDesk);
-  const team = principal.adminRole === "owner" || (!desk && (principal.permissions.includes("crm_team") ||
+  const deskReports = canViewDeskReports(principal, requestedDesk);
+  const desk = deskReports ? requestedDesk : deskOf(principal, requestedDesk);
+  const team = deskReports || principal.adminRole === "owner" || (!desk && (principal.permissions.includes("crm_team") ||
     (principal.permissions.includes("crm_view") && !principal.permissions.includes("crm"))));
   // All callers share the same team totals. Only report roles receive the team roster.
   const now = Date.now();

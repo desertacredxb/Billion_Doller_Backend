@@ -2,7 +2,7 @@ const { formerAgents, rememberAgents, invalidateAgents } = require("./crmContact
 const { createHash, randomUUID } = require("node:crypto");
 const mongoose = require("mongoose");
 const { canAssignCrm } = require("./adminPolicy");
-const { countryDesks, countryDeskIds, isCountryDesk, mainDesk, deskOf, deskFilter } = require("./crmDeskScope");
+const { countryDesks, countryDeskIds, isCountryDesk, mainDesk, deskOf, deskFilter, canViewDeskReports } = require("./crmDeskScope");
 const Lead = require("../models/CrmLead");
 const Call = require("../models/CrmCall");
 const AssignmentLock = require("../models/CrmAssignmentLock");
@@ -536,11 +536,12 @@ async function teamDataBanks() {
 async function overview(principal, day, scope, requestedDesk) {
   const date = dubaiDay(day);
   const owner = principal.adminRole === "owner";
-  const desk = deskOf(principal, requestedDesk);
+  const deskReports = canViewDeskReports(principal, requestedDesk);
+  const desk = deskReports ? requestedDesk : deskOf(principal, requestedDesk);
   const team = canViewTeam(principal) || (!desk && principal.permissions?.includes("crm_team") && !principal.permissions.includes("crm"));
-  const teamBank = team || canViewTeam(principal, scope);
+  const teamBank = !deskReports && (team || canViewTeam(principal, scope));
   const callerWithTeamReport = !desk && principal.adminRole === "manager" && principal.permissions?.includes("crm") && principal.permissions.includes("crm_team");
-  const teamMetrics = team || callerWithTeamReport;
+  const teamMetrics = deskReports || team || callerWithTeamReport;
   const staff = teamMetrics ? await activeStaff(false, desk) : await Staff.find({ ...staffFilter, ...deskFilter(desk), _id: principal.id })
     .select("_id fullName email permissions archivedAt crmDesk crmTargets crmIndiaVoiceDeskphone crmIndiaVoiceAgentNumber crmIndiaVoiceSipUser crmIndiaVoiceExtension").lean();
   const roster = readCallingRoster();
@@ -554,7 +555,7 @@ async function overview(principal, day, scope, requestedDesk) {
   const ids = staff.map(agent => agent._id);
   const [stats, bank, pending, followUps, shifts, bankAgents] = await Promise.all([
     progress(staff, date, new Date(), aliases, desk),
-    dataBankCounts(teamBank ? null : asId(principal.id), undefined, desk),
+    deskReports ? null : dataBankCounts(teamBank ? null : asId(principal.id), undefined, desk),
     teamBank ? Lead.countDocuments({ ...deskFilter(desk), assignmentPending: true, ...contactable }) : null,
     teamMetrics ? countFollowUps(ids, date, new Date(), desk) : [],
     attendance.report(ids, date),
@@ -563,7 +564,7 @@ async function overview(principal, day, scope, requestedDesk) {
   const due = new Map(followUps.map(row => [String(row._id), row]));
   const reportRow = agent => ({
     id: String(agent._id),
-    name: agent.fullName || agent.email,
+    name: agent.fullName || (deskReports ? "CRM agent" : agent.email),
     callTarget: eligible.get(String(agent._id)) ?? null,
     attendance: shifts.get(String(agent._id)) || null,
     overdue: due.get(String(agent._id))?.overdue || 0,

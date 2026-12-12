@@ -7,7 +7,7 @@ const { MIN_DEPOSIT_USD } = require("../config/depositLimits");
 const { CrmError, dubaiDay, staffFilter } = require("./crm.service");
 const { ownerEmails } = require("./adminPolicy");
 const { callingStaff, readCallingRoster } = require("./crmTargetRoster");
-const { deskOf } = require("./crmDeskScope");
+const { deskOf, canViewDeskReports } = require("./crmDeskScope");
 const { resolveLinks } = require("./crmIbClients.service");
 const { liveClients } = require("./businessFinance.service");
 
@@ -192,7 +192,8 @@ const cache = new Map();
 async function salesTargets(principal, requestedDay, requestedDesk) {
   const today = dubaiDay();
   const day = dubaiDay(requestedDay);
-  const desk = deskOf(principal, requestedDesk);
+  const deskReports = canViewDeskReports(principal, requestedDesk);
+  const desk = deskReports ? requestedDesk : deskOf(principal, requestedDesk);
   if (day.day > today.day) throw new CrmError(400, "Choose a reporting date through today in Dubai.");
   const plan = readPlan();
   if (!plan || day.day.slice(0, 7) < plan.fromMonth) {
@@ -208,7 +209,7 @@ async function salesTargets(principal, requestedDay, requestedDesk) {
   }
   const report = await cache.get(key).result;
   const owner = principal.adminRole === "owner";
-  const viewTeam = owner || (!desk && principal.adminRole === "manager" &&
+  const viewTeam = deskReports || owner || (!desk && principal.adminRole === "manager" &&
     principal.permissions?.includes("crm") && principal.permissions.includes("crm_sales_team"));
   return { configured: true, fromMonth: plan.fromMonth, day: day.day, ...(desk && { desk }),
     minDepositCents: plan.minDepositCents, rateCents: plan.incentiveCents,

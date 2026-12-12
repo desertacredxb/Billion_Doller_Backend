@@ -1,5 +1,6 @@
 const SRI_LANKA = "sri_lanka";
 const INDONESIA = "indonesia";
+const SRI_LANKA_REPORTS = "crm_sri_lanka_reports";
 const countryDesks = {
   [SRI_LANKA]: { name: "Sri Lanka", slug: "sri-lanka", phoneCountry: "LK" },
   [INDONESIA]: { name: "Indonesia", slug: "indonesia", phoneCountry: "ID" },
@@ -16,8 +17,12 @@ function deskOf(principal, requestedDesk) {
   return isCountryDesk(desk) ? desk : null;
 }
 
+function canViewDeskReports(principal, requestedDesk) {
+  return requestedDesk === SRI_LANKA && principal?.adminRole === "manager" && principal.permissions?.includes(SRI_LANKA_REPORTS) === true;
+}
+
 function deskFilter(desk) {
   return isCountryDesk(desk) ? { crmDesk: desk } : mainDesk;
 }
 
-module.exports = { SRI_LANKA, INDONESIA, countryDesks, countryDeskIds, mainDesk, isCountryDesk, deskOf, deskFilter };
+module.exports = { SRI_LANKA, INDONESIA, SRI_LANKA_REPORTS, countryDesks, countryDeskIds, mainDesk, isCountryDesk, deskOf, deskFilter, canViewDeskReports };
