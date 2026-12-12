@@ -21,18 +21,23 @@ test("accepted enquiries are persisted before confirmation and retries reuse the
     findOne: () => ({ select: async () => state.saved }),
     create: async value => { state.created++; state.saved = { _id: "enquiry-1", ...value }; return state.saved; },
   };
-  const controller = createController({ enquiries, notify: async () => { state.notifications++; }, reference: () => "BDFX-TEST" });
+  const events = [];
+  const controller = createController({ enquiries, notify: async () => { state.notifications++; }, reference: () => "BDFX-TEST",
+    reportLead: () => { assert.equal(state.created, 1); events.push("event-1"); return events[0]; } });
   for (let i = 0; i < 2; i++) {
     const res = response(); await controller.create({ body: valid() }, res, error => { throw error; });
     assert.equal(res.code, 201); assert.equal(res.data.reference, "BDFX-TEST");
     assert.equal(res.data.email, undefined);
+    assert.equal(res.data.metaLeadId, i === 0 ? "event-1" : undefined);
   }
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(state.created, 1); assert.equal(state.notifications, 1);
+  assert.deepEqual(events, ["event-1"]);
 });
 
 test("validation failures and honeypot submissions do not create a CRM record or trigger email", async () => {
-  const controller = createController({ enquiries: { create: () => assert.fail("invalid lead saved") }, notify: () => assert.fail("invalid lead notified") });
+  const controller = createController({ enquiries: { create: () => assert.fail("invalid lead saved") },
+    notify: () => assert.fail("invalid lead notified"), reportLead: () => assert.fail("invalid Meta Lead") });
   const invalid = response(); await controller.create({ body: { ...valid(), privacyAccepted: false } }, invalid, error => { throw error; });
   assert.equal(invalid.code, 400);
   const trapped = response(); await controller.create({ body: { ...valid(), website: "spam" } }, trapped, error => { throw error; });

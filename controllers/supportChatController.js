@@ -3,6 +3,7 @@ const Session = require("../models/SupportChatSession");
 const { validateEnquiry } = require("./enquiryController");
 const { dubaiDateRange } = require("./operationsController");
 const { ensureSupportChatStorage } = require("../services/supportChatReadiness.service");
+const { reportMetaLead } = require("../services/metaLead.service");
 const LANGUAGES = ["en", "hi", "bn", "th", "vi", "id"];
 const TOPICS = ["account", "verification", "deposit", "withdrawal", "mt5", "ib", "support"];
 const UUID = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
@@ -22,7 +23,8 @@ function eventValue(body, at) {
   // Arbitrary search text, messages, URLs and visitor identifiers are never retained.
   return value;
 }
-function createController({ sessions = Session, now = () => new Date(), ensureStorage = ensureSupportChatStorage } = {}) {
+function createController({ sessions = Session, now = () => new Date(), ensureStorage = ensureSupportChatStorage,
+  reportLead = reportMetaLead } = {}) {
   const missing = res => res.status(404).json({ message: "Support session unavailable. Start a new saved session." });
   function owned(req, time) {
     const token = req.get("X-BDFX-Chat-Token");
@@ -76,7 +78,7 @@ function createController({ sessions = Session, now = () => new Date(), ensureSt
         const saved = await sessions.findOneAndUpdate({ ...filter, contact: { $exists: false } }, { $set: { contact, lastActiveAt: at } }, { new: true }).select("_id");
         if (!saved && !await sessions.findOne(filter).select("_id")) return missing(res);
         // A retry cannot replace an earlier visitor's submitted details or reset the team's status.
-        res.status(201).json({ success: true });
+        res.status(201).json({ success: true, metaLeadId: saved ? reportLead(req) : undefined });
       } catch (error) { next(error); }
     },
     async list(req, res, next) {
