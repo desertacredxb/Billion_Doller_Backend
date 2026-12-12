@@ -278,7 +278,7 @@ test("a calling team leader receives member metrics and keeps only their own hea
   assert.deepEqual(report.agents.map(a => a.id), [leader]);
 });
 
-test("live desk calling cards apply HR days off and half days to each quota", async t => {
+test("live desk calling cards apply HR targets for the owner and Sri Lanka report viewer", async t => {
   const { overview } = require("../services/crm.service");
   const { callingCycle, readSchedule } = require("../services/crmCallingSchedule.service");
   const Staff = require("../models/AdminAccount");
@@ -304,13 +304,25 @@ test("live desk calling cards apply HR days off and half days to each quota", as
     assert.equal(filter.crmDesk, "sri_lanka");
     return { select() { return this; }, sort() { return this; }, lean: async () => staff };
   });
-  t.mock.method(Lead, "aggregate", async pipeline => pipeline.at(-1).$facet ? [{ stock: [], remarks: [], registrations: [] }] : []);
+  let bankReads = 0;
+  t.mock.method(Lead, "aggregate", async pipeline => {
+    if (!pipeline.at(-1).$facet) return [];
+    bankReads++;
+    return [{ stock: [], remarks: [], registrations: [] }];
+  });
   t.mock.method(Lead, "countDocuments", async () => 0);
   t.mock.method(Call, "aggregate", async () => []);
   t.mock.method(attendance, "report", async () => new Map());
   await readSchedule(window);
   const report = await overview({ adminRole: "owner", permissions: [] }, date, undefined, "sri_lanka");
   assert.deepEqual(report.agents.map(agent => agent.callTarget), [0, 50]);
+  const delegated = await overview({ adminRole: "manager", id: "000000000000000000000023",
+    permissions: ["crm", "crm_data_bank", "crm_sri_lanka_reports"] }, date, "team", "sri_lanka");
+  assert.equal(delegated.desk, "sri_lanka");
+  assert.deepEqual(delegated.agents, report.agents);
+  assert.equal(delegated.dataBank, null);
+  assert.equal(delegated.myDataBank, null);
+  assert.equal(bankReads, 1);
 });
 
 test("calling period totals cross Dubai month boundaries and an agent sees their own counts", async t => {
@@ -435,6 +447,8 @@ test("all three calling reports follow Dubai membership dates and retain complet
   assert.equal(india.teamTotals.provisional, true);
   assert.equal(sri.teamTotals.monthlyTarget, 540);
   assert.equal(sri.teamTotals.dayTarget, 0);
+  const sriReports = { adminRole: "manager", id: "000000000000000000000014", permissions: ["crm_sri_lanka_reports"] };
+  assert.deepEqual(await callingPeriod(sriReports, undefined, through, "calendar", "sri_lanka"), sri);
   assert.equal(indo.teamTotals.monthlyTarget, 1890);
   assert.equal(indo.teamTotals.dayTarget, 90);
 });

@@ -100,7 +100,7 @@ test("configured bootstrap managers get separate identities without passwords or
   await run();
   assert.equal(state.row.email, "manager@example.invalid");
   assert.equal(state.row.invitedBy, ownerId);
-  assert.deepEqual(state.row.permissions, PERMISSIONS.filter(permission => !["website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view", "crm_assign", "ib_approval", "crm_lead_data", "crm_data_bank", "crm_staff", "crm_sales_team"].includes(permission)));
+  assert.deepEqual(state.row.permissions, PERMISSIONS.filter(permission => !["website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view", "crm_assign", "ib_approval", "crm_lead_data", "crm_data_bank", "crm_staff", "crm_sales_team", "crm_sri_lanka_reports"].includes(permission)));
   assert.equal(state.entries[0].details.permissions.includes("website_analytics"), false);
   assert.equal(state.row.passwordHash, undefined); assert.equal(state.entries.length, 1);
   state.row.enabled = false; await run();
@@ -115,6 +115,26 @@ test("a report-only team leader can view team metrics without accessing lead rec
   const denied = response();
   await leader.principal(managerRequest("/api/crm/leads", { method: "GET" }), denied, () => assert.fail("team leader read contact records"));
   assert.equal(denied.code, 403);
+});
+
+test("Sri Lanka reporting is an explicit read grant limited to Sri Lanka team reports", async () => {
+  const viewer = accessFor({ ...manager(), permissions: ["crm_sri_lanka_reports"] });
+  for (const path of ["overview", "calling-period", "sales-targets"]) {
+    let allowed = false;
+    await viewer.principal(managerRequest("/api/crm/" + path, { method: "GET", query: { desk: "sri_lanka" } }), response(), () => { allowed = true; });
+    assert.equal(allowed, true, path);
+    for (const query of [{}, { desk: "indonesia" }]) {
+      const denied = response();
+      await viewer.principal(managerRequest("/api/crm/" + path, { method: "GET", query }), denied, () => assert.fail(path));
+      assert.equal(denied.code, 403);
+    }
+  }
+  for (const [method, path] of [["GET", "leads"], ["GET", "sri-lanka"], ["GET", "data-banks"],
+    ["POST", "sri-lanka/import"], ["POST", "sri-lanka/distribute"], ["PUT", "sri-lanka/agents/" + managerId]]) {
+    const denied = response();
+    await viewer.principal(managerRequest("/api/crm/" + path, { method, query: { desk: "sri_lanka" } }), denied, () => assert.fail(path));
+    assert.equal(denied.code, 403);
+  }
 });
 
 test("CRM view-only staff can read the team records but cannot change or dial leads", async () => {

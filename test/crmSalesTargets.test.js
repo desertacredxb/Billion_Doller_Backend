@@ -79,9 +79,11 @@ test("qualifying first settled deposits drive prorated shortfalls and incentives
     crmTargets: { dailyCalls: 75, joiningDate: "2026-12-08", sales: { metric: "ftd", monthlyTarget: 12 } } };
   const waitingCaller = { _id: id(6), fullName: "Waiting Caller", email: "waiting@example.test" };
   const itManager = { _id: id(7), fullName: "IT manager", email: "it@example.test", permissions: ["crm", "crm_staff"] };
+  const sriLankaCaller = { _id: id(8), fullName: "Sri Lanka caller", email: "lk-caller@example.test", crmDesk: "sri_lanka",
+    crmTargets: { joiningDate: "2026-12-01", sales: { metric: "ftd", monthlyTarget: 25 } } };
   const coordinator = { _id: id(11), fullName: "Coordinator", email: "coordinator@example.test", permissions: ["crm", "crm_sales_team"] };
   process.env.BDFX_CRM_TARGET_POLICIES = JSON.stringify({ [coordinator._id]: { teamOnly: true } });
-  t.mock.method(Staff, "find", () => query([caller, other, newCaller, waitingCaller, itManager, coordinator]));
+  t.mock.method(Staff, "find", () => query([caller, other, newCaller, waitingCaller, itManager, coordinator, sriLankaCaller]));
   t.mock.method(Broker, "find", () => query([referral]));
   t.mock.method(User, "find", () => query(clients));
   t.mock.method(Account, "find", () => query(accounts));
@@ -100,6 +102,11 @@ test("qualifying first settled deposits drive prorated shortfalls and incentives
   const team = await salesTargets({ adminRole: "manager", id: coordinator._id, permissions: coordinator.permissions }, "2026-12-08");
   assert.deepEqual(team.rows, owner.rows);
   assert.equal(team.unresolved, undefined);
+  const delegate = { adminRole: "manager", id: coordinator._id, permissions: ["crm_sri_lanka_reports"] };
+  const sriLanka = await salesTargets(delegate, "2026-12-08", "sri_lanka");
+  assert.equal(sriLanka.desk, "sri_lanka");
+  assert.deepEqual(sriLanka.rows.map(row => [row.name, row.target]), [[sriLankaCaller.fullName, 25]]);
+  assert.deepEqual((await salesTargets(delegate, "2026-12-08", "indonesia")).rows, []);
 
   const own = await salesTargets({ adminRole: "manager", id: caller._id, permissions: ["crm"] }, "2026-12-08");
   assert.deepEqual(own.rows.map(row => row.name), [caller.fullName]);

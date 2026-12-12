@@ -1,5 +1,7 @@
+const { SRI_LANKA_REPORTS, canViewDeskReports } = require("./crmDeskScope");
+
 const normalizeEmail = value => typeof value === "string" ? value.trim().toLowerCase() : "";
-const PERMISSIONS = ["clients", "partners", "finance", "support", "enquiries", "content", "reports", "crm", "website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view", "crm_assign", "ib_approval", "crm_lead_data", "crm_data_bank", "crm_staff", "crm_sales_team"];
+const PERMISSIONS = ["clients", "partners", "finance", "support", "enquiries", "content", "reports", "crm", "website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view", "crm_assign", "ib_approval", "crm_lead_data", "crm_data_bank", "crm_staff", "crm_sales_team", SRI_LANKA_REPORTS];
 function canManageLeadData(principal) {
   return principal?.adminRole === "owner" || (principal?.adminRole === "manager" &&
     principal.permissions?.includes("crm") && principal.permissions.includes("crm_lead_data"));
@@ -44,6 +46,8 @@ function permissionForRequest(req) {
       (req.method === "GET" && path === "/api/auth/portal-review-client")) return "portal_approval";
   if ((req.method === "POST" && /^\/api\/auth\/users\/[a-f\d]{24}\/trading-verification$/i.test(path)) ||
       (req.method === "GET" && path === "/api/auth/trading-review-client")) return "trading_approval";
+  if (["GET", "HEAD"].includes(req.method) && canViewDeskReports(req.principal, req.query?.desk) &&
+      ["/api/crm/overview", "/api/crm/calling-period", "/api/crm/sales-targets"].includes(path)) return SRI_LANKA_REPORTS;
   if (["GET", "HEAD"].includes(req.method) && ["/api/crm/overview", "/api/crm/calling-period"].includes(path)) return "crm_team";
   if (["GET", "HEAD"].includes(req.method) && /^\/api\/crm\/(?:overview|leads(?:\/[a-f\d]{24}\/history)?)$/i.test(path)) return "crm_view";
   if ((path === "/api/staff" && ["GET", "HEAD", "POST"].includes(req.method)) ||
