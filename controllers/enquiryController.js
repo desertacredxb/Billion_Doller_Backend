@@ -1,5 +1,6 @@
 const crypto = require("node:crypto");
 const Enquiry = require("../models/Enquiry");
+const { reportMetaLead } = require("../services/metaLead.service");
 const { isUae, normalizePhone } = require("../utils/veriffPolicy");
 
 const text = value => typeof value === "string" ? value.trim() : "";
@@ -19,8 +20,11 @@ function validateEnquiry(body = {}) {
     marketingConsent: body.marketingConsent === true, privacyAcceptedAt: new Date(), campaign } };
 }
 
-function createController({ enquiries = Enquiry, notify = () => {}, reference = () => `BDFX-${crypto.randomBytes(6).toString("hex").toUpperCase()}` } = {}) {
-  const accepted = (res, item) => res.status(201).json({ success: true, reference: item.reference, message: "Your enquiry has been received. Keep this reference when contacting support." });
+function createController({ enquiries = Enquiry, notify = () => {}, reportLead = reportMetaLead,
+  reference = () => `BDFX-${crypto.randomBytes(6).toString("hex").toUpperCase()}` } = {}) {
+  const accepted = (res, item, metaLeadId) => res.status(201).json({
+    success: true, reference: item.reference, message: "Your enquiry has been received. Keep this reference when contacting support.", metaLeadId,
+  });
   async function create(req, res, next) {
     try {
       if (text(req.body?.website)) return accepted(res, { reference: reference() });
@@ -29,7 +33,7 @@ function createController({ enquiries = Enquiry, notify = () => {}, reference = 
       const existing = await enquiries.findOne({ requestId: result.value.requestId }).select("reference");
       if (existing) return accepted(res, existing);
       const enquiry = await enquiries.create({ ...result.value, reference: reference() });
-      accepted(res, enquiry);
+      accepted(res, enquiry, reportLead(req));
       // Notification delivery is backed by persisted queue fields, so an SMTP
       // outage cannot discard a saved enquiry or require the client to reapply.
       Promise.resolve().then(notify).catch(() => console.error("Enquiry notification delivery pending"));

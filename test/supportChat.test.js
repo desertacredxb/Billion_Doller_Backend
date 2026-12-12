@@ -53,12 +53,14 @@ function fixture() {
       return query(() => item);
     },
   };
-  const controller = createController({ sessions, ensureStorage: async () => {}, now: () => new Date(time) });
+  const metaLeads = [];
+  const controller = createController({ sessions, ensureStorage: async () => {}, now: () => new Date(time),
+    reportLead: () => { metaLeads.push("meta-lead-id"); return metaLeads.at(-1); } });
   async function call(method, body = {}, token = secret, id = requestId, queryValues = {}) {
     const res = response();
     await controller[method]({ body, params: { id }, query: queryValues, get: () => token }, res, error => { throw error; }); return res;
   }
-  return { records, sessions, controller, call, advance: milliseconds => { time = new Date(time.getTime() + milliseconds); } };
+  return { records, sessions, controller, call, metaLeads, advance: milliseconds => { time = new Date(time.getTime() + milliseconds); } };
 }
 const start = (f, extra = {}) => f.call("create", { requestId, secret, language: "en", consent: true, ...extra });
 const activity = (extra = {}) => ({ eventId: crypto.randomUUID(), type: "answer", language: "hi", question: 6, ...extra });
@@ -110,11 +112,13 @@ test("visitor contacts require separate permission, preserve UAE policy and cann
   const f = fixture(); await start(f);
   for (const patch of [{ privacyAccepted: false }, { country: "UAE" }, { country: "United Arab Emirates" }, { email: "invalid" }, { website: "spam" }]) assert.equal((await f.call("contact", { ...contact(), ...patch })).code, 400);
   assert.equal(f.records[0].contact, undefined);
-  await Promise.all([f.call("contact", contact()), f.call("contact", contact())]);
+  const results = await Promise.all([f.call("contact", contact()), f.call("contact", contact())]);
+  assert.deepEqual(results.map(result => result.data.metaLeadId).filter(Boolean), ["meta-lead-id"]);
   assert.equal(f.records[0].contact.email, contact().email);
   await f.call("contact", { ...contact(), email: "replacement@example.invalid" });
   assert.equal(f.records[0].contact.email, contact().email);
   assert.equal(f.records[0].contact.marketingConsent, undefined);
+  assert.deepEqual(f.metaLeads, ["meta-lead-id"]);
 });
 
 test("admin summaries use Dubai date boundaries, remain session counts and never expose capability hashes", async () => {

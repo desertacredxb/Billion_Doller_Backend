@@ -6,6 +6,7 @@ const IB = require("../models/Broker.model");
 const sendEmail = require("../utils/sendEmail");
 const whatsapp = require("../utils/sendWhatsAppOTP");
 const notifyRegistration = require("../services/registrationNotifications.service");
+const { reportMetaLead } = require("../services/metaLead.service");
 const { ensureRegistrationStorage } = require("../services/registrationReadiness.service");
 const { canApprovePortal } = require("../services/adminPolicy");
 const identity = require("../utils/registrationIdentity");
@@ -25,7 +26,7 @@ const signupIdentityDeferralEnabled = (env = process.env) =>
 
 function createController({ users = User, brokers = IB, send = sendEmail, sendPhone = whatsapp,
   phoneConfigured = () => whatsapp.isConfigured(), ensureStorage = ensureRegistrationStorage,
-  automaticKyc = veriffEnabled, notify = notifyRegistration, env = process.env,
+  automaticKyc = veriffEnabled, notify = notifyRegistration, reportLead = reportMetaLead, env = process.env,
   now = () => new Date(), randomCode = () => String(crypto.randomInt(100000, 1000000)),
   randomToken = () => crypto.randomBytes(32).toString("hex"), randomId = () => crypto.randomUUID() } = {}) {
   const mobileRequired = () => env.REGISTRATION_WHATSAPP_OTP_ENABLED === "true";
@@ -44,7 +45,7 @@ function createController({ users = User, brokers = IB, send = sendEmail, sendPh
     await send({ to: user.email, subject: "Verify Your Email Address - OTP Code", throwOnError: true,
       html: `<div style="font-family:Arial,sans-serif"><h2>Email Verification Required</h2><p>Dear ${escapeHtml(user.fullName)},</p><p>Your Billion Dollar FX email verification code is:</p><p style="font-size:24px;font-weight:bold">${code}</p><p>It expires in 5 minutes. Do not share this code. If you did not request registration, ignore this email.</p></div>` });
   }
-  async function activate(user, condition, res, phoneVerified = false) {
+  async function activate(user, condition, req, res, phoneVerified = false) {
     const identityVerificationDeferred = phoneVerified && signupIdentityDeferralEnabled(env);
     const activated = await users.findOneAndUpdate({ _id: user._id, isVerified: false, ...portalAvailable, ...condition }, {
       $set: { isVerified: true, emailVerifiedAt: user.emailVerifiedAt || now(),
@@ -56,9 +57,10 @@ function createController({ users = User, brokers = IB, send = sendEmail, sendPh
     const token = jwt.sign({ userId: activated._id, portalSessionVersion: activated.portalSessionVersion ?? 0 }, env.JWT_SECRET, { expiresIn: "7d" });
     const kycRequired = automaticKyc() && activated.kycProvider === "veriff";
     await notify(kycRequired ? activated : { fullName: activated.fullName, email: activated.email, phone: activated.phone, kycProvider: "manual" });
+    const metaLeadId = reportLead(req);
     res.set("Cache-Control", "no-store");
     return res.status(201).json({ message: "User verified & registered", kycRequired, identityVerificationDeferred, token,
-      user: { fullName: activated.fullName, email: activated.email }, phoneVerified: !!activated.phoneVerifiedAt });
+      user: { fullName: activated.fullName, email: activated.email }, phoneVerified: !!activated.phoneVerifiedAt, metaLeadId });
   }
   async function attemptPhone(user) {
     if (!phoneConfigured()) return { phoneSent: false, message: "WhatsApp verification is temporarily unavailable. Please try again shortly." };
@@ -150,7 +152,7 @@ function createController({ users = User, brokers = IB, send = sendEmail, sendPh
         user = await selected(users.findOneAndUpdate({ _id: user._id, isVerified: false, ...portalAvailable, otpExpires: { $gt: now() },
           $or: [{ legacyOtpAttempts: { $exists: false } }, { legacyOtpAttempts: { $lt: 5 } }] }, { $inc: { legacyOtpAttempts: 1 } }, WRITE));
         if (!user || typeof user.otp !== "string" || !sameHash(hashToken(code), hashToken(user.otp))) return invalid(res);
-        return activate(user, { otp: user.otp, otpExpires: { $gt: now() } }, res);
+        return activate(user, { otp: user.otp, otpExpires: { $gt: now() } }, req, res);
       }
       if (!tokenValid(token) || !sameHash(hashToken(token), user.registration.tokenHash) || new Date(user.registration.expiresAt) <= now()) return invalid(res);
       if (user.emailVerifiedAt) return res.json({ ...view(user), ...await attemptPhone(user) });
@@ -159,7 +161,7 @@ function createController({ users = User, brokers = IB, send = sendEmail, sendPh
       { $inc: { "registration.emailAttempts": 1 } }, WRITE));
       if (!user || !sameHash(hashCode(user._id, "email", user.registration.emailChallengeId, code), user.registration.emailHash)) return invalid(res);
       if (!user.registration.mobileRequired) return activate(user, { "registration.tokenHash": user.registration.tokenHash,
-        "registration.emailHash": user.registration.emailHash, "registration.emailExpiresAt": { $gt: now() } }, res);
+        "registration.emailHash": user.registration.emailHash, "registration.emailExpiresAt": { $gt: now() } }, req, res);
       user = await selected(users.findOneAndUpdate({ _id: user._id, ...pendingQuery(token),
         "registration.emailHash": user.registration.emailHash, "registration.emailExpiresAt": { $gt: now() } }, { $set: { emailVerifiedAt: now() } }, WRITE));
       if (!user) return invalid(res);
@@ -185,7 +187,7 @@ function createController({ users = User, brokers = IB, send = sendEmail, sendPh
       { $inc: { "registration.phoneAttempts": 1 } }, WRITE));
       if (!user || !sameHash(hashCode(user._id, "phone", user.registration.phoneChallengeId, code), user.registration.phoneHash)) return invalid(res);
       return activate(user, { "registration.tokenHash": user.registration.tokenHash, "registration.phoneHash": user.registration.phoneHash,
-        "registration.phoneExpiresAt": { $gt: now() }, emailVerifiedAt: { $ne: null } }, res, true);
+        "registration.phoneExpiresAt": { $gt: now() }, emailVerifiedAt: { $ne: null } }, req, res, true);
     } catch { return unavailable(res); }
   }
   async function resendEmail(req, res) {

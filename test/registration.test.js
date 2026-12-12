@@ -30,7 +30,7 @@ function matches(o, query) {
 }
 function fixture({ required = true, configured = true, sendFailure = false, emailFailure = false, veriffEnabled = true } = {}) {
   let time = new Date("2026-10-21T06:00:00Z"), nextId = 1, nextCode = 100001, nextToken = 1, nextNonce = 1;
-  const state = { rows: [], mails: [], phones: [], notified: [], indexes: true };
+  const state = { rows: [], mails: [], phones: [], notified: [], metaLeads: [], indexes: true };
   const q = value => ({ select() { return q(value); }, then(resolve, reject) { return Promise.resolve(value).then(resolve, reject); } });
   class Users {
     constructor(data) { Object.assign(this, structuredClone(data), { _id: String(nextId++).padStart(24, "0"), createdAt: new Date(time) }); }
@@ -58,7 +58,9 @@ function fixture({ required = true, configured = true, sendFailure = false, emai
     randomToken: () => String(nextToken++).padStart(64, "a"), randomId: () => `challenge-${nextNonce++}`,
     send: async mail => { state.mails.push(mail); if (emailFailure) throw Error("private SMTP failure"); },
     sendPhone: async (phone, code) => { state.phones.push({ phone, code }); if (sendFailure) throw Error("private provider token"); return { success: true }; },
-    notify: async user => { state.notified.push(user._id); } });
+    notify: async user => { state.notified.push(user._id); },
+    reportLead: () => { state.metaLeads.push("meta-lead-id"); return state.metaLeads.at(-1); },
+  });
   const call = async (method, body = {}, request = {}) => { const res = response(); await controller[method]({ body, ...request }, res); return res; };
   const data = { fullName: "Synthetic Signup", email: " Person@Example.invalid ", phone: "+91 (98765) 43210", nationality: "India", residenceCountry: "India", state: "Delhi", city: "Delhi", password: "Synthetic#123", whatsappOtpConsent: true };
   const signup = (patch = {}) => call("register", { ...data, ...patch });
@@ -97,6 +99,8 @@ test("only both channel proofs activate a new user; codes, phone and flags canno
   assert.equal(jwt.verify(complete.data.token, f.env.JWT_SECRET).userId, row._id);
   assert.equal(f.state.rows[0].phoneVerificationChannel, "whatsapp"); assert.ok(f.state.rows[0].phoneVerifiedAt);
   assert.equal(f.state.rows[0].registration, undefined); assert.equal(f.state.notified.length, 1);
+  assert.equal(complete.data.metaLeadId, "meta-lead-id");
+  assert.deepEqual(f.state.metaLeads, ["meta-lead-id"]);
   assert.equal((await f.call("verifyMobile", { registrationToken, otp: f.state.phones[0].code })).code, 400);
 });
 
