@@ -33,7 +33,7 @@ test("team reporting includes unmapped callers and separates attempts, answered 
     if (!pipeline[0].$match.connected) return [{ _id: "a", verified: 9, kinds: ["hashmi"] }];
     const range = { $gte: new Date("2026-11-29T20:00:00Z"), $lt: new Date("2026-11-30T20:00:00Z") };
     assert.deepEqual(pipeline[0].$match.$or, [{ customerAnsweredAt: range }, { customerAnsweredAt: null, occurredAt: range }]);
-    return [{ _id: { agent: "a", day: "2026-11-30" }, unique: 2, repeats: 3, unresolved: 1 }];
+    return [{ _id: { agent: "a", day: "2026-11-30" }, unique: 2, targetUnique: 1, repeats: 3, unresolved: 1 }];
   });
   const { agents, dataBank } = await followUpReport(new Date("2026-11-30T10:00:00Z"));
   const { remarks, ...stock } = dataBank;
@@ -45,15 +45,36 @@ test("team reporting includes unmapped callers and separates attempts, answered 
   assert.equal(Object.values(remarks).reduce((sum, count) => sum + count, stock.withoutRemark), stock.total);
   assert.ok(agents.every(agent => agent.dialer === "9ance"));
   assert.deepEqual(agents.map(a => [a.name, a.verified, a.connected, a.uniqueConnected, a.dialerMapped, a.providerReported]), [
-    ["Caller A", 9, 6, 2, false, false], ["Caller B", 0, 0, 0, false, false],
+    ["Caller A", 9, 6, 1, false, false], ["Caller B", 0, 0, 0, false, false],
   ]);
+});
+
+test("a single call must meet the talk-time minimum before its customer can earn target credit", async t => {
+  const Call = require("../models/CrmCall");
+  const { confirmedCounts } = require("../services/crmConnected.service");
+  const start = new Date("2026-12-12T20:00:00Z"), end = new Date("2026-12-13T20:00:00Z");
+  t.mock.method(Call, "aggregate", async pipeline => {
+    const [{ $match }, , { $project }, { $group: byPhone }, , { $group: byDay }] = pipeline;
+    assert.equal($match.connected, true);
+    assert.equal(Object.hasOwn($match, "talkSeconds"), false);
+    assert.deepEqual($project.meetsTalkMinimum, {
+      $and: [{ $isNumber: "$talkSeconds" }, { $gte: ["$talkSeconds", 40] }],
+    });
+    assert.deepEqual(byPhone._id, { agent: "$agent", day: "$day", phone: "$phone" });
+    assert.deepEqual(byPhone.calls, { $sum: 1 });
+    assert.deepEqual(byPhone.meetsTalkMinimum, { $max: "$meetsTalkMinimum" });
+    assert.deepEqual(byDay.targetUnique, { $sum: { $cond: [{ $and: ["$known", "$meetsTalkMinimum"] }, 1, 0] } });
+    assert.deepEqual(byDay.unique, { $sum: { $cond: ["$known", 1, 0] } });
+    return [];
+  });
+  await confirmedCounts(start, end);
 });
 
 test("daily credit is capped before summing across rates and currencies", () => {
   assert.equal(credit(45, { dailyMinor: 10000 }).payMinor, 5000);
   assert.equal(credit(150, { dailyMinor: 10000 }).payMinor, 10000);
   assert.equal(credit(1, null).payMinor, null);
-  const days = [120, 0, 45, 90].map((unique, i) => ({ _id: { agent: "a", day: "2026-05-0" + (i + 1) }, unique, unresolved: 0, repeats: 2 }));
+  const days = [120, 0, 45, 90].map((unique, i) => ({ _id: { agent: "a", day: "2026-05-0" + (i + 1) }, unique, targetUnique: 0, unresolved: 0, repeats: 2 }));
   const rates = [{ agent: "a", effectiveFrom: "2026-05-04", dailyMinor: 20000, currency: "AED" },
     { agent: "a", effectiveFrom: "2026-05-02", dailyMinor: 10000, currency: "INR" }];
   const result = monthlyTotals(days, rates).get("a");
@@ -253,13 +274,13 @@ test("a calling team leader receives member metrics and keeps only their own hea
   t.mock.method(Lead, "countDocuments", async () => 0);
   t.mock.method(Call, "aggregate", async pipeline => {
     assert.deepEqual(pipeline[0].$match.agent.$in, [member, leader]);
-    return pipeline[0].$match.connected ? [{ _id: { agent: member }, unique: 3, repeats: 2, unresolved: 0 }] : [];
+    return pipeline[0].$match.connected ? [{ _id: { agent: member }, unique: 3, targetUnique: 2, repeats: 2, unresolved: 0 }] : [];
   });
   const principal = { id: leader, adminRole: "manager", permissions: ["crm", "crm_team", "crm_data_bank", "crm_view"] };
   for (const scope of [undefined, "team"]) {
     const report = await overview(principal, "2026-12-07", scope);
     assert.deepEqual(report.teamReportAgents.map(a => [a.id, a.name, a.connected, a.uniqueConnected]), [
-      [member, "Member", 5, 3], [leader, "Leader", 0, 0],
+      [member, "Member", 5, 2], [leader, "Leader", 0, 0],
     ]);
     for (const a of report.teamReportAgents) assert.ok(Object.keys(a).every(key => !key.startsWith("indiaVoice")));
     assert.deepEqual(report.agents.map(a => [a.id, a.indiaVoiceSipUser, a.connected]), [[leader, "leader-line", 0]]);
@@ -315,17 +336,18 @@ test("live desk calling cards apply HR targets for the owner and Sri Lanka repor
     const match = stages[0].$match;
     if (match.connected) {
       assert.deepEqual(match.kind.$in, ["voiger"]);
-      return [{ _id: { agent: staff[1]._id }, unique: 2, repeats: 1, unresolved: 0 }];
+      return [{ _id: { agent: staff[1]._id }, unique: 2, targetUnique: 1, repeats: 1, unresolved: 0 }];
     }
     assert.deepEqual(match.kind.$in, ["outcome", "voiger"]);
-    return [{ _id: staff[1]._id, verified: 4, kinds: ["voiger"], logged: 0, talkSeconds: 0, missingTalkTime: 1 }];
+    return [{ _id: staff[1]._id, verified: 4, kinds: ["voiger"], logged: 0, talkSeconds: 39, missingTalkTime: 1 }];
   });
   t.mock.method(attendance, "report", async () => new Map());
   await readSchedule(window);
   const report = await overview({ adminRole: "owner", permissions: [] }, date, undefined, "sri_lanka");
   assert.deepEqual(report.agents.map(agent => agent.callTarget), [0, 50]);
-  assert.equal(report.agents[1].uniqueConnected, 2);
+  assert.equal(report.agents[1].uniqueConnected, 1);
   assert.equal(report.agents[1].connected, 3);
+  assert.equal(report.agents[1].talkSeconds, 39);
   assert.equal(report.agents[1].talkTimeAvailable, false);
   const delegated = await overview({ adminRole: "manager", id: "000000000000000000000023",
     permissions: ["crm", "crm_data_bank", "crm_sri_lanka_reports"] }, date, "team", "sri_lanka");
@@ -376,10 +398,10 @@ test("calling period totals cross Dubai month boundaries and an agent sees their
     assert.equal(range.$lt.toISOString(), "2026-12-07T20:00:00.000Z");
     assert.equal($match.agent, undefined);
     const groups = [
-      { _id: { agent: me, day: "2026-11-21" }, unique: 7, repeats: 2, unresolved: 1 },
-      { _id: { agent: me, day: "2026-12-01" }, unique: 4, repeats: 1, unresolved: 0 },
+      { _id: { agent: me, day: "2026-11-21" }, unique: 7, targetUnique: 5, repeats: 2, unresolved: 1 },
+      { _id: { agent: me, day: "2026-12-07" }, unique: 4, targetUnique: 3, repeats: 1, unresolved: 0 },
     ];
-    groups.push({ _id: { agent: colleague, day: "2026-12-07" }, unique: 2, repeats: 1, unresolved: 0 });
+    groups.push({ _id: { agent: colleague, day: "2026-12-07" }, unique: 2, targetUnique: 1, repeats: 1, unresolved: 0 });
     return groups.filter(row => new Date(row._id.day + "T00:00:00+04:00") >= range.$gte);
   });
   t.mock.method(Staff, "find", filter => {
@@ -399,18 +421,18 @@ test("calling period totals cross Dubai month boundaries and an agent sees their
     const principal = { adminRole: "manager", id: me, permissions };
     const { rows, teamTotals } = await callingPeriod(principal, "2026-11-21", "2026-12-07");
     assert.equal(rows.length, team ? 2 : 1);
-    assert.deepEqual(teamTotals, { connected: 18, unique: 13, monthlyTarget: 2115, pending: 2104,
-      shortToDate: 1339, targetToDate: 1350, dayConnected: 3, dayUnique: 2, dayTarget: 45, dayShort: 45, scheduled: 1, accounts: 2 });
-    assert.deepEqual(rows[0], { id: me, name: "Me", unique: 11, connected: 15, monthlyTarget: 2115, pending: 2104, shortToDate: 1339,
-      targetToDate: 1350, dayConnected: 0, dayUnique: 0, dayTarget: 45, dayShort: 45 });
+    assert.deepEqual(teamTotals, { connected: 18, unique: 9, monthlyTarget: 2115, pending: 2107,
+      shortToDate: 1342, targetToDate: 1350, dayConnected: 8, dayUnique: 4, dayTarget: 45, dayShort: 42, scheduled: 1, accounts: 2 });
+    assert.deepEqual(rows[0], { id: me, name: "Me", unique: 8, connected: 15, monthlyTarget: 2115, pending: 2107, shortToDate: 1342,
+      targetToDate: 1350, dayConnected: 5, dayUnique: 3, dayTarget: 45, dayShort: 42 });
     if (team) { assert.equal(rows[1].connected, 3); assert.equal(rows[1].pending, null); }
     await assert.rejects(callingPeriod(principal, "2026-12-07", "2026-12-01"), { status: 400 });
   }
   const calendar = await callingPeriod({ adminRole: "manager", id: me, permissions: ["crm"] }, undefined, "2026-12-07", "calendar");
   assert.equal(calendar.from, "2026-12-01");
   assert.equal(calendar.until, "2026-12-31");
-  assert.equal(calendar.rows[0].unique, 4);
-  assert.equal(calendar.rows[0].pending, 2111);
+  assert.equal(calendar.rows[0].unique, 3);
+  assert.equal(calendar.rows[0].pending, 2112);
 });
 
 test("all three calling reports follow Dubai membership dates and retain completed calls", async t => {
@@ -442,8 +464,8 @@ test("all three calling reports follow Dubai membership dates and retain complet
     employees: [{ crmId: departed._id, scheduledDays: 29.5, scheduledToDate: 9.5, workdays: departedDays }],
   }) }));
   t.mock.method(Call, "aggregate", async stages => stages[0].$match.kind.$in.includes("voiger") ?
-    [{ _id: { agent: sriLanka._id, day: "2026-12-10" }, unique: 2, repeats: 1, unresolved: 0 }] :
-    [{ _id: { agent: departed._id, day: "2026-12-09" }, unique: 4, repeats: 1, unresolved: 0 }]);
+    [{ _id: { agent: sriLanka._id, day: "2026-12-10" }, unique: 2, targetUnique: 1, repeats: 1, unresolved: 0 }] :
+    [{ _id: { agent: departed._id, day: "2026-12-09" }, unique: 4, targetUnique: 3, repeats: 1, unresolved: 0 }]);
   t.mock.method(Call, "exists", async filter => { assert.equal(filter.kind, "voiger"); return { _id: "voiger-fixture" }; });
   t.mock.method(Staff, "find", filter => ({ select() { return this; }, sort() { return this; },
     lean: async () => filter.email?.$in ? [] : filter.$or[0]["crmCallingMemberships.desk"] === "india" ? [departed, added] : [indonesia],
@@ -453,7 +475,8 @@ test("all three calling reports follow Dubai membership dates and retain complet
     callingPeriod(owner, undefined, through, "calendar", "sri_lanka"),
     callingPeriod(owner, undefined, through, "calendar", "indonesia"),
   ]);
-  assert.equal(india.rows[0].unique, 4);
+  assert.equal(india.rows[0].unique, 3);
+  assert.equal(india.rows[0].connected, 5);
   assert.equal(india.rows[0].monthlyTarget, 675);
   assert.equal(india.rows[0].dayTarget, 0);
   assert.equal(india.teamTotals.monthlyTarget, 2250);
@@ -462,7 +485,8 @@ test("all three calling reports follow Dubai membership dates and retain complet
   assert.equal(sri.teamTotals.monthlyTarget, 540);
   assert.equal(sri.teamTotals.dayTarget, 0);
   assert.equal(sri.callRecordsAvailable, true);
-  assert.equal(sri.teamTotals.unique, 2);
+  assert.equal(sri.teamTotals.unique, 1);
+  assert.equal(sri.teamTotals.connected, 3);
   const sriReports = { adminRole: "manager", id: "000000000000000000000014", permissions: ["crm_sri_lanka_reports"] };
   assert.deepEqual(await callingPeriod(sriReports, undefined, through, "calendar", "sri_lanka"), sri);
   assert.equal(indo.teamTotals.monthlyTarget, 1890);

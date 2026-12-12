@@ -445,12 +445,12 @@ async function progress(staff, date, now = new Date(), aliases = [], desk = null
   return new Map(staff.map(agent => {
     const key = String(agent._id);
     const { verified = 0, kinds = [], logged = 0, talkSeconds = 0, lastActivityAt = null, missingTalkTime } = byCall.get(key) || {};
-    const { unique = 0, repeats = 0, unresolved = 0 } = byPickup.get(key) || {};
+    const { unique = 0, repeats = 0, unresolved = 0, targetUnique = 0 } = byPickup.get(key) || {};
     const dialer = isCountryDesk(agent.crmDesk) ? "external" : "9ance";
     const dialerMapped = dialer === "9ance" && Boolean(indiaVoiceConfigured() && agent.crmIndiaVoiceDeskphone && agent.crmIndiaVoiceAgentNumber);
     const providerReported = kinds.includes(sriLanka ? "voiger" : "indiavoice");
     return [key, { ready: byQueue.get(key) || 0, verified, connected: unique + repeats + unresolved,
-      uniqueConnected: unique, logged, talkSeconds, lastActivityAt, dialer, dialerMapped, providerReported,
+      uniqueConnected: targetUnique, logged, talkSeconds, lastActivityAt, dialer, dialerMapped, providerReported,
       ...(missingTalkTime && { talkTimeAvailable: false }) }];
   }));
 }
