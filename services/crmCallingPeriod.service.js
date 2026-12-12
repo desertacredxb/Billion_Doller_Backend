@@ -62,15 +62,15 @@ async function readTeamPeriod(from, through, until, desk) {
   ]);
   const totals = new Map();
   const emptyCounts = { connected: 0, unique: 0, dayConnected: 0, dayUnique: 0 };
-  for (const { _id, unique, repeats, unresolved } of days) {
+  for (const { _id, unique, repeats, unresolved, targetUnique } of days) {
     const key = String(_id.agent);
     const counts = totals.get(key) || { ...emptyCounts };
     const connected = unique + repeats + unresolved;
     counts.connected += connected;
-    counts.unique += unique;
+    counts.unique += targetUnique;
     if (_id.day === through) {
       counts.dayConnected += connected;
-      counts.dayUnique += unique;
+      counts.dayUnique += targetUnique;
     }
     totals.set(key, counts);
   }
