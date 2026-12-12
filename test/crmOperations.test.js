@@ -311,11 +311,22 @@ test("live desk calling cards apply HR targets for the owner and Sri Lanka repor
     return [{ stock: [], remarks: [], registrations: [] }];
   });
   t.mock.method(Lead, "countDocuments", async () => 0);
-  t.mock.method(Call, "aggregate", async () => []);
+  t.mock.method(Call, "aggregate", async stages => {
+    const match = stages[0].$match;
+    if (match.connected) {
+      assert.deepEqual(match.kind.$in, ["voiger"]);
+      return [{ _id: { agent: staff[1]._id }, unique: 2, repeats: 1, unresolved: 0 }];
+    }
+    assert.deepEqual(match.kind.$in, ["outcome", "voiger"]);
+    return [{ _id: staff[1]._id, verified: 4, kinds: ["voiger"], logged: 0, talkSeconds: 0, missingTalkTime: 1 }];
+  });
   t.mock.method(attendance, "report", async () => new Map());
   await readSchedule(window);
   const report = await overview({ adminRole: "owner", permissions: [] }, date, undefined, "sri_lanka");
   assert.deepEqual(report.agents.map(agent => agent.callTarget), [0, 50]);
+  assert.equal(report.agents[1].uniqueConnected, 2);
+  assert.equal(report.agents[1].connected, 3);
+  assert.equal(report.agents[1].talkTimeAvailable, false);
   const delegated = await overview({ adminRole: "manager", id: "000000000000000000000023",
     permissions: ["crm", "crm_data_bank", "crm_sri_lanka_reports"] }, date, "team", "sri_lanka");
   assert.equal(delegated.desk, "sri_lanka");
@@ -430,7 +441,10 @@ test("all three calling reports follow Dubai membership dates and retain complet
   t.mock.method(global, "fetch", async () => ({ ok: true, json: async () => ({ from: "2026-12-01", through, until: "2026-12-31",
     employees: [{ crmId: departed._id, scheduledDays: 29.5, scheduledToDate: 9.5, workdays: departedDays }],
   }) }));
-  t.mock.method(Call, "aggregate", async () => [{ _id: { agent: departed._id, day: "2026-12-09" }, unique: 4, repeats: 1, unresolved: 0 }]);
+  t.mock.method(Call, "aggregate", async stages => stages[0].$match.kind.$in.includes("voiger") ?
+    [{ _id: { agent: sriLanka._id, day: "2026-12-10" }, unique: 2, repeats: 1, unresolved: 0 }] :
+    [{ _id: { agent: departed._id, day: "2026-12-09" }, unique: 4, repeats: 1, unresolved: 0 }]);
+  t.mock.method(Call, "exists", async filter => { assert.equal(filter.kind, "voiger"); return { _id: "voiger-fixture" }; });
   t.mock.method(Staff, "find", filter => ({ select() { return this; }, sort() { return this; },
     lean: async () => filter.email?.$in ? [] : filter.$or[0]["crmCallingMemberships.desk"] === "india" ? [departed, added] : [indonesia],
   }));
@@ -447,8 +461,11 @@ test("all three calling reports follow Dubai membership dates and retain complet
   assert.equal(india.teamTotals.provisional, true);
   assert.equal(sri.teamTotals.monthlyTarget, 540);
   assert.equal(sri.teamTotals.dayTarget, 0);
+  assert.equal(sri.callRecordsAvailable, true);
+  assert.equal(sri.teamTotals.unique, 2);
   const sriReports = { adminRole: "manager", id: "000000000000000000000014", permissions: ["crm_sri_lanka_reports"] };
   assert.deepEqual(await callingPeriod(sriReports, undefined, through, "calendar", "sri_lanka"), sri);
   assert.equal(indo.teamTotals.monthlyTarget, 1890);
   assert.equal(indo.teamTotals.dayTarget, 90);
+  assert.equal(indo.teamTotals.connected, 0);
 });

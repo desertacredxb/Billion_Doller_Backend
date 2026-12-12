@@ -147,7 +147,7 @@ test("historical repair applies only persisted customer attempts and preserves l
   const { reconcileAttemptedLeads } = require("../services/crm.service");
   const at = new Date("2026-01-02T09:30:00Z");
   const calls = { aggregate(stages) {
-    assert.deepEqual(stages[0].$match, { kind: { $in: ["hashmi", "indiavoice"] }, attempted: true, lead: { $in: ["lead"] } });
+    assert.deepEqual(stages[0].$match, { kind: { $in: ["hashmi", "indiavoice", "voiger"] }, attempted: true, lead: { $in: ["lead"] } });
     assert.deepEqual(stages[1].$group, { _id: { lead: "$lead", agent: "$agent" }, lastAttempt: { $max: "$occurredAt" } });
     return { allowDiskUse: () => ({ cursor: () => [{ _id: { lead: "lead", agent: "caller" }, lastAttempt: at }] }) };
   } };

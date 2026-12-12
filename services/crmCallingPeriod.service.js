@@ -1,9 +1,10 @@
 const { ownerEmails } = require("./adminPolicy");
 const Staff = require("../models/AdminAccount");
+const Call = require("../models/CrmCall");
 const { CrmError, dubaiDay } = require("./crm.service");
 const { confirmedCounts } = require("./crmConnected.service");
 const { firstCallingDay, readCallingRoster, callingStaff, resolveAliases, dailyCallingTarget, callingMemberships } = require("./crmTargetRoster");
-const { deskOf, deskFilter, canViewDeskReports } = require("./crmDeskScope");
+const { SRI_LANKA, deskOf, deskFilter, canViewDeskReports } = require("./crmDeskScope");
 const { callingCycle, readSchedule, matchedSchedule, scheduledFraction } = require("./crmCallingSchedule.service");
 
 const reportCache = new Map();
@@ -52,9 +53,12 @@ function scheduledTargets(days, through, windows, schedule, quota) {
 async function readTeamPeriod(from, through, until, desk) {
   const roster = readCallingRoster();
   const aliases = await resolveAliases(roster.aliases);
-  const [days, scheduleSnapshot] = await Promise.all([
-    desk ? [] : confirmedCounts(dubaiDay(from).start, dubaiDay(through).end, undefined, aliases),
+  const sriLanka = desk === SRI_LANKA;
+  const start = dubaiDay(from).start, end = dubaiDay(through).end;
+  const [days, scheduleSnapshot, voigerReport] = await Promise.all([
+    !desk || sriLanka ? confirmedCounts(start, end, undefined, desk ? [] : aliases, desk) : [],
     readSchedule({ from, through, until }),
+    sriLanka ? Call.exists({ kind: "voiger", attempted: true, occurredAt: { $gte: start, $lt: end } }) : null,
   ]);
   const totals = new Map();
   const emptyCounts = { connected: 0, unique: 0, dayConnected: 0, dayUnique: 0 };
@@ -104,7 +108,7 @@ async function readTeamPeriod(from, through, until, desk) {
       if (row[key] !== null) teamTotals[key] = (teamTotals[key] || 0) + row[key];
     }
   }
-  return { from, through, until, ...(desk && { desk, callRecordsAvailable: false }), scheduleAvailable: !!scheduleSnapshot,
+  return { from, through, until, ...(desk && { desk, callRecordsAvailable: Boolean(voigerReport || days.length) }), scheduleAvailable: !!scheduleSnapshot,
     ...(scheduleSnapshot && { scheduleFetchedAt: scheduleSnapshot.fetchedAt, scheduleStale: scheduleSnapshot.stale }), rows, teamTotals };
 }
 
