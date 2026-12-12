@@ -100,7 +100,7 @@ test("configured bootstrap managers get separate identities without passwords or
   await run();
   assert.equal(state.row.email, "manager@example.invalid");
   assert.equal(state.row.invitedBy, ownerId);
-  assert.deepEqual(state.row.permissions, PERMISSIONS.filter(permission => !["website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view", "crm_assign", "ib_approval", "crm_lead_data", "crm_data_bank", "crm_staff", "crm_sales_team", "crm_sri_lanka_reports"].includes(permission)));
+  assert.deepEqual(state.row.permissions, PERMISSIONS.filter(permission => !["website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view", "crm_assign", "ib_approval", "crm_lead_data", "crm_data_bank", "crm_staff", "crm_sales_team", "crm_sri_lanka_reports", "crm_sri_lanka_assign"].includes(permission)));
   assert.equal(state.entries[0].details.permissions.includes("website_analytics"), false);
   assert.equal(state.row.passwordHash, undefined); assert.equal(state.entries.length, 1);
   state.row.enabled = false; await run();
@@ -134,6 +134,36 @@ test("Sri Lanka reporting is an explicit read grant limited to Sri Lanka team re
     const denied = response();
     await viewer.principal(managerRequest("/api/crm/" + path, { method, query: { desk: "sri_lanka" } }), denied, () => assert.fail(path));
     assert.equal(denied.code, 403);
+  }
+});
+
+test("Sri Lanka lead assignment access is limited to the desk and its lead assignment routes", async () => {
+  const lead = "333333333333333333333333";
+  const assignee = accessFor({ ...manager(), permissions: ["crm_sri_lanka_assign"] });
+  const reportViewer = accessFor({ ...manager(), permissions: ["crm_sri_lanka_reports"] });
+  const assignments = [["GET", "distributions/options"], ["GET", "distributions/sources"], ["GET", "lead-assignments"],
+    ["POST", "distributions"], ["PATCH", `leads/${lead}/assignment`]];
+  for (const [method, path] of assignments) {
+    const where = method === "GET" ? "query" : "body";
+    const request = desk => managerRequest("/api/crm/" + path, { method, [where]: { desk } });
+    let allowed = false;
+    await assignee.principal(request("sri_lanka"), response(), () => { allowed = true; });
+    assert.equal(allowed, true, path);
+    for (const desk of [undefined, "india", "indonesia", ["sri_lanka"]]) {
+      const denied = response();
+      await assignee.principal(request(desk), denied, () => assert.fail(path));
+      assert.equal(denied.code, 403, path);
+    }
+    const denied = response();
+    await reportViewer.principal(request("sri_lanka"), denied, () => assert.fail(path));
+    assert.equal(denied.code, 403, path);
+  }
+  for (const [method, path] of [["GET", "overview"], ["GET", "sri-lanka"], ["GET", "data-banks"],
+    ["POST", "sri-lanka/import"], ["PUT", "sri-lanka/agents/" + managerId], ["PATCH", "client-assignments/" + lead]]) {
+    const denied = response();
+    await assignee.principal(managerRequest("/api/crm/" + path, { method, query: { desk: "sri_lanka" }, body: { desk: "sri_lanka" } }),
+      denied, () => assert.fail(path));
+    assert.equal(denied.code, 403, path);
   }
 });
 

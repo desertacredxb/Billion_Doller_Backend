@@ -5,10 +5,10 @@ const sendEmail = require("../utils/sendEmail");
 const { adminEmails, normalizeEmail } = require("../middleware/accessControl");
 const { issueCrmSession, issueAdminSession, adminAudience, adminIdleSeconds, crmIdleSeconds } = require("../services/crmSession");
 const { roleFor, PERMISSIONS } = require("../services/adminPolicy");
-const { SRI_LANKA_REPORTS } = require("../services/crmDeskScope");
+const { SRI_LANKA_REPORTS, SRI_LANKA_ASSIGN } = require("../services/crmDeskScope");
 
 const canUseCrm = (role, permissions) => role === "owner" ||
-  permissions?.some(value => ["crm", "crm_view", "crm_team", SRI_LANKA_REPORTS].includes(value)) === true;
+  permissions?.some(value => ["crm", "crm_view", "crm_team", SRI_LANKA_REPORTS, SRI_LANKA_ASSIGN].includes(value)) === true;
 
 function createController({ admins = AdminAccount, send = sendEmail, randomCode = () => String(crypto.randomInt(100000, 1000000)), now = () => new Date() } = {}) {
   const hash = (id, code) => crypto.createHmac("sha256", process.env.JWT_SECRET).update(`${id}:${code}`).digest("hex");

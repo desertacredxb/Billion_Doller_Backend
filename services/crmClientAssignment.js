@@ -6,7 +6,7 @@ const Lead = require("../models/CrmLead");
 const { registrationLead } = require("./crmRegistrationIntake.service");
 const Account = require("../models/account.model");
 const { asId, activeStaff, CrmError, pageNumber, searchFilter, formatLead, transferableLead } = require("./crm.service");
-const { countryDesks, isCountryDesk, mainDesk, deskOf } = require("./crmDeskScope");
+const { SRI_LANKA, countryDesks, isCountryDesk, mainDesk, deskOf, deskFilter } = require("./crmDeskScope");
 
 const idOf = value => value == null ? null : String(value);
 const binding = ids => ({ $or: [{ registrationUserId: { $in: ids } }, { clientId: { $in: ids } }] });
@@ -17,18 +17,18 @@ function associated(lead) {
 
 const agentOption = a => ({ id: String(a._id), name: a.fullName || a.email });
 
-async function listLeads(query) {
+async function listLeads(query, desk) {
   const page = pageNumber(query.page), limit = 25;
-  const filter = { ...transferableLead, ...mainDesk, ...searchFilter(query.search) };
+  const filter = { ...transferableLead, ...deskFilter(desk), ...searchFilter(query.search) };
   if (query.agent === "unassigned") filter.assignedTo = null;
   else if (query.agent) filter.assignedTo = asId(query.agent);
   const [leads, total, staff] = await Promise.all([
     Lead.find(filter).select("leadId contactName registrationName name phone assignedTo")
       .sort({ _id: -1 }).skip((page - 1) * limit).limit(limit).lean(),
-    Lead.countDocuments(filter), activeStaff(true),
+    Lead.countDocuments(filter), activeStaff(!desk, desk),
   ]);
   return { rows: leads.map(l => ({ id: String(l._id), leadId: l.leadId, name: l.contactName || l.registrationName || l.name,
-    phone: l.phone, assignedTo: idOf(l.assignedTo) })), total, page, limit, agents: staff.map(agentOption) };
+    phone: l.phone, assignedTo: idOf(l.assignedTo) })), total, page, limit, agents: staff.map(agentOption), ...(desk && { desk }) };
 }
 
 async function options(ids) {
@@ -91,6 +91,8 @@ async function transfer(principal, leadId, body) {
   const { transferLead } = require("./crm.service");
   return mongoose.connection.transaction(async session => {
     const result = await transferLead(principal, leadId, body, new Date(), session);
+    // Country desk handovers are limited to the CRM lead and its call history.
+    if (body.desk === SRI_LANKA) return result;
     const lead = await Lead.findById(leadId).select("clientId registrationUserId").session(session).lean();
     const id = lead && associated(lead);
     if (id) {

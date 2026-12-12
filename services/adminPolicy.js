@@ -1,7 +1,7 @@
-const { SRI_LANKA_REPORTS, canViewDeskReports } = require("./crmDeskScope");
+const { SRI_LANKA, SRI_LANKA_REPORTS, SRI_LANKA_ASSIGN, canViewDeskReports } = require("./crmDeskScope");
 
 const normalizeEmail = value => typeof value === "string" ? value.trim().toLowerCase() : "";
-const PERMISSIONS = ["clients", "partners", "finance", "support", "enquiries", "content", "reports", "crm", "website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view", "crm_assign", "ib_approval", "crm_lead_data", "crm_data_bank", "crm_staff", "crm_sales_team", SRI_LANKA_REPORTS];
+const PERMISSIONS = ["clients", "partners", "finance", "support", "enquiries", "content", "reports", "crm", "website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view", "crm_assign", "ib_approval", "crm_lead_data", "crm_data_bank", "crm_staff", "crm_sales_team", SRI_LANKA_REPORTS, SRI_LANKA_ASSIGN];
 function canManageLeadData(principal) {
   return principal?.adminRole === "owner" || (principal?.adminRole === "manager" &&
     principal.permissions?.includes("crm") && principal.permissions.includes("crm_lead_data"));
@@ -36,6 +36,10 @@ function permissionForRequest(req) {
   if (["GET", "HEAD"].includes(req.method) && (path === "/api/mt5/balance-directory" ||
       /^\/api\/mt5\/clients\/[a-f\d]{24}\/balances(?:\/[1-9]\d{3,11})?$/i.test(path))) return "client_balances";
   if (req.method === "GET" && /^\/api\/crm\/ib-reports(?:\/|$)/.test(path)) return "ib_funding_view";
+  if (["GET", "HEAD"].includes(req.method) && req.query?.desk === SRI_LANKA &&
+      ["/api/crm/distributions/options", "/api/crm/distributions/sources", "/api/crm/lead-assignments"].includes(path)) return SRI_LANKA_ASSIGN;
+  if (req.body?.desk === SRI_LANKA && ((req.method === "POST" && path === "/api/crm/distributions") ||
+      (req.method === "PATCH" && /^\/api\/crm\/leads\/[a-f\d]{24}\/assignment$/i.test(path)))) return SRI_LANKA_ASSIGN;
   if (req.method === "GET" && ["/api/crm/lead-assignments", "/api/crm/client-assignments"].includes(path)) return "crm_assign";
   if (req.method === "PATCH" && /^\/api\/crm\/(?:client-assignments\/[a-f\d]{24}|leads\/[a-f\d]{24}\/assignment)$/i.test(path)) return "crm_assign";
   if (req.method === "GET" && path === "/api/crm/client-financials") return "session"; // The handler checks each requested assignment or directory grant.

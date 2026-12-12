@@ -2,7 +2,7 @@ const { formerAgents, rememberAgents, invalidateAgents } = require("./crmContact
 const { createHash, randomUUID } = require("node:crypto");
 const mongoose = require("mongoose");
 const { canAssignCrm } = require("./adminPolicy");
-const { countryDesks, countryDeskIds, isCountryDesk, mainDesk, deskOf, deskFilter, canViewDeskReports } = require("./crmDeskScope");
+const { SRI_LANKA, countryDesks, countryDeskIds, isCountryDesk, mainDesk, deskOf, deskFilter, canViewDeskReports, canAssignSriLankaLeads } = require("./crmDeskScope");
 const Lead = require("../models/CrmLead");
 const Call = require("../models/CrmCall");
 const AssignmentLock = require("../models/CrmAssignmentLock");
@@ -98,6 +98,13 @@ function activeStaff(mappedOnly = false, desk) {
   const filter = mappedOnly ? { ...staffFilter, ...mainDesk, ...eligible } :
     desk === undefined ? staffFilter : { ...staffFilter, ...deskFilter(desk) };
   return Staff.find(filter).select("_id fullName email permissions archivedAt crmDesk crmTargets crmIndiaVoiceDeskphone crmIndiaVoiceAgentNumber crmIndiaVoiceSipUser crmIndiaVoiceExtension").sort({ fullName: 1, _id: 1 }).lean();
+}
+
+async function lockSriLankaRecipients(agents, session) {
+  // Write the staff rows in the same transaction so a desk move or deactivation cannot race the assignment.
+  const { matchedCount } = await Staff.updateMany({ ...staffFilter, _id: { $in: agents }, crmDesk: SRI_LANKA, archivedAt: null },
+    { $inc: { crmContactRevision: 1 } }, { session, timestamps: false });
+  if (matchedCount !== agents.length) throw new CrmError(409, "Refresh the team and select active Sri Lanka agents.");
 }
 
 function staffKeys(staff) {
@@ -771,15 +778,21 @@ async function setLeadEmail(principal, leadId, value) {
 }
 
 async function transferLead(principal, leadId, body, now = new Date(), session = null) {
-  if (!canAssignCrm(principal)) throw new CrmError(403, "CRM assignment permission required.");
+  const desk = body?.desk;
+  const allowed = desk === undefined ? canAssignCrm(principal) && !deskOf(principal) : canAssignSriLankaLeads(principal, desk);
+  if (!allowed) throw new CrmError(403, "CRM assignment permission required.");
   const id = asId(leadId);
   const agent = asId(body?.agent);
+  if (desk && !Object.hasOwn(body, "previous")) throw new CrmError(400, "Refresh the assignment first.");
   const previous = body?.previous == null ? null : asId(body.previous);
   if (String(previous) === String(agent)) throw new CrmError(400, "Choose a different agent.");
-  const eligible = await activeStaff(true);
-  if (!eligible.some(staff => String(staff._id) === String(agent))) throw new CrmError(400, "Choose an active agent with a mapped dialer.");
+  if (desk) await lockSriLankaRecipients([agent], session);
+  else {
+    const eligible = await activeStaff(true);
+    if (!eligible.some(staff => String(staff._id) === String(agent))) throw new CrmError(400, "Choose an active agent with a mapped dialer.");
+  }
   const former = formerAgents([previous], agent);
-  const available = { ...mainDesk, _id: id, ...transferableLead };
+  const available = { ...deskFilter(desk), _id: id, ...transferableLead };
   const updated = await Lead.updateOne({ ...available, assignedTo: previous,
     $or: [{ "dialRequest.state": { $ne: "pending" } }, { "dialRequest.startedAt": { $lt: new Date(+now - 45000) } }] },
     { $set: { assignedTo: agent, assignedAt: now, assignmentPending: false }, ...rememberAgents(former), $unset: { dialRequest: "" } }, { session });
@@ -862,5 +875,5 @@ async function history(principal, id, scope, desk) {
   return Call.find({ lead: lead._id }).select("kind occurredAt outcome note followUpAt attempted connected talkSeconds hashmiExportStatus").sort({ occurredAt: -1 }).limit(50).lean();
 }
 
-module.exports = { transferableLead, activeStaff, unassignedFilter, bankFilter, availableBank, formatLead, TARGET, CrmError, staffFilter, hashmiAgentPattern, contactable, asId, assertRequestId, dubaiDay, staffScope, pageNumber, searchFilter, ensureCrmIndexes, insertNew, importLeads, importOutcomes, syncRegisteredLeads,
+module.exports = { transferableLead, activeStaff, lockSriLankaRecipients, unassignedFilter, bankFilter, availableBank, formatLead, TARGET, CrmError, staffFilter, hashmiAgentPattern, contactable, asId, assertRequestId, dubaiDay, staffScope, pageNumber, searchFilter, ensureCrmIndexes, insertNew, importLeads, importOutcomes, syncRegisteredLeads,
   reconcileAttemptedLeads, distribute, overview, teamDataBanks, dataBankCounts, followUpReport, listLeads, listClients, renameLead, setLeadEmail, transferLead, setReminder, importLeadEmails, assignedLeadByPhone, recordOutcome, history, planAssignments };
