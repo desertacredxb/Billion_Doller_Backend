@@ -8,6 +8,84 @@ const { INDONESIA, SRI_LANKA, mainDesk } = require("../services/crmDeskScope");
 
 const id = "64a18b33dd4fb15a2b01c001";
 const session = { id: "desk-transaction" };
+const newAssignee = "64a18b33dd4fb15a2b01c003";
+const leadId = "64a18b33dd4fb15a2b01c004";
+const manager = { id: "64a18b33dd4fb15a2b01c005", adminRole: "manager", permissions: ["crm_sri_lanka_assign"] };
+
+test("Sri Lanka bulk assignment only takes unassigned desk leads and checks recipient membership in the transaction", async t => {
+  const Distribution = require("../models/CrmDistribution");
+  const { assign } = require("../services/crmDistribution.service");
+  const input = { source: "Fixture", requestId: "00000000-1111-2222-3333-444444444444", agents: [newAssignee], quantity: 1, desk: SRI_LANKA };
+  t.mock.method(mongoose.connection, "transaction", work => work(session));
+  t.mock.method(Distribution, "findById", () => ({ session: () => ({ lean: async () => null }) }));
+  let eligible = true;
+  t.mock.method(Staff, "updateMany", async (filter, change, options) => {
+    assert.equal(filter.crmDesk, SRI_LANKA);
+    assert.equal(filter.enabled, true);
+    assert.equal(filter.archivedAt, null);
+    assert.deepEqual(filter._id.$in.map(String), [newAssignee]);
+    assert.equal(options.session, session);
+    return { matchedCount: eligible ? 1 : 0 };
+  });
+  const read = t.mock.method(Lead, "find", filter => {
+    assert.equal(filter.crmDesk, SRI_LANKA);
+    assert.equal(filter.assignedTo, null);
+    const query = { sort: () => query, select: () => query, limit: () => query, session: () => query, lean: async () => [{ _id: leadId }] };
+    return query;
+  });
+  t.mock.method(Lead, "bulkWrite", async ([{ updateMany }], options) => {
+    assert.equal(updateMany.filter.crmDesk, SRI_LANKA);
+    assert.equal(updateMany.filter.assignedTo, null);
+    assert.equal(String(updateMany.update.$set.assignedTo), newAssignee);
+    assert.equal(options.session, session);
+    return { modifiedCount: 1 };
+  });
+  t.mock.method(Distribution, "create", async ([record]) => assert.equal(record.crmDesk, SRI_LANKA));
+  assert.deepEqual(await assign(manager, input), { assigned: 1, counts: [1] });
+  await assert.rejects(assign(manager, { ...input, desk: INDONESIA }), { status: 403 });
+  await assert.rejects(assign({ ...manager, permissions: [] }, input), { status: 403 });
+  eligible = false;
+  await assert.rejects(assign(manager, input), { status: 409 });
+  assert.equal(read.mock.callCount(), 1);
+});
+
+test("Sri Lanka handovers change only desk lead assignments and reject stale or other-desk records", async t => {
+  const { transfer } = require("../services/crmClientAssignment");
+  const body = { agent: newAssignee, previous: id, desk: SRI_LANKA };
+  t.mock.method(mongoose.connection, "transaction", work => work(session));
+  let activeRecipient = true;
+  t.mock.method(Staff, "updateMany", async (filter, _change, options) => {
+    assert.equal(options.session, session);
+    if (filter.crmDesk) {
+      assert.equal(filter.crmDesk, SRI_LANKA);
+      assert.equal(String(filter._id.$in[0]), newAssignee);
+      return { matchedCount: activeRecipient ? 1 : 0 };
+    }
+    assert.deepEqual(filter._id.$in, [id]);
+  });
+  let matchingLead = true;
+  const write = t.mock.method(Lead, "updateOne", async (filter, update, options) => {
+    assert.equal(options.session, session);
+    assert.equal(filter.crmDesk, SRI_LANKA);
+    assert.equal(String(filter.assignedTo), id);
+    assert.equal(filter.status.$ne, "closed");
+    assert.equal(String(update.$set.assignedTo), newAssignee);
+    assert.deepEqual(update.$addToSet.crmFormerAgents.$each, [id]);
+    return { matchedCount: matchingLead ? 1 : 0 };
+  });
+  t.mock.method(Lead, "exists", filter => {
+    assert.equal(filter.crmDesk, SRI_LANKA);
+    return { session: async () => false };
+  });
+  t.mock.method(Lead, "findById", () => assert.fail("Country lead transfer attempted to update the client directory"));
+  assert.deepEqual(await transfer(manager, leadId, body), { assignedTo: newAssignee, assignmentPending: false });
+  matchingLead = false;
+  await assert.rejects(transfer(manager, leadId, body), { status: 409 });
+  activeRecipient = false;
+  await assert.rejects(transfer(manager, leadId, body), { status: 409 });
+  await assert.rejects(transfer(manager, leadId, { ...body, desk: INDONESIA }), { status: 403 });
+  assert.equal(write.mock.callCount(), 2);
+});
 
 test("moving an active agent releases only old assignments and retains their records", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-11T19:59:59Z") });

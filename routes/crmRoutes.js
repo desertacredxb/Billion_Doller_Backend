@@ -17,8 +17,8 @@ const { salesTargets, clearSalesReports } = require("../services/crmSalesTargets
 const ibWallet = require("../services/crmIbWallet.service");
 const batches = require("../services/crmDistribution.service");
 const countryDesk = require("../services/crmCountryDesk.service");
-const { countryDesks, deskOf } = require("../services/crmDeskScope");
-const { canManageLeadData } = require("../services/adminPolicy");
+const { countryDesks, deskOf, canAssignSriLankaLeads } = require("../services/crmDeskScope");
+const { canManageLeadData, canAssignCrm } = require("../services/adminPolicy");
 const leadDataAccess = (req, res, next) => !deskOf(req.principal) && canManageLeadData(req.principal) ? next() : res.sendStatus(403);
 const router = express.Router();
 const assistant = createCrmAssistant();
@@ -207,18 +207,20 @@ router.post("/team/:id/call-pay-rate", access.owner, run(async (req, res) => {
   req.auditDetails = { agent: req.params.id, effectiveFrom: req.body.effectiveFrom };
   res.json(result);
 }));
-router.get("/distributions/sources", leadDataAccess, run(async (req, res) => {
-  res.json(await batches.sources(deskOf(req.principal, req.query.desk)));
+const requestedAssignmentDesk = req => ["GET", "HEAD"].includes(req.method) ? req.query?.desk : req.body?.desk;
+const distributionAccess = (req, res, next) => canAssignSriLankaLeads(req.principal, requestedAssignmentDesk(req)) ? next() : leadDataAccess(req, res, next);
+router.get("/distributions/sources", distributionAccess, run(async (req, res) => {
+  res.json(await batches.sources(batches.distributionDesk(req.principal, req.query.desk)));
 }));
-router.get("/distributions/options", leadDataAccess, run(async (req, res) => {
-  const desk = deskOf(req.principal, req.query.desk);
+router.get("/distributions/options", distributionAccess, run(async (req, res) => {
+  const desk = batches.distributionDesk(req.principal, req.query.desk);
   const [sources, staff] = await Promise.all([batches.sources(desk), batches.distributionStaff(desk)]);
   res.json({ sources, limits: batches.limits, ...(desk && { desk }), agents: staff.map(a => ({ id: String(a._id), name: a.fullName || a.email })) });
 }));
-router.post("/distributions", leadDataAccess, run(async (req, res) => {
+router.post("/distributions", distributionAccess, run(async (req, res) => {
   const result = await batches.assign(req.principal, req.body);
   req.auditEvent = "crm:lead-distribution";
-  req.auditDetails = { assigned: result.assigned, requested: req.body.quantity, desk: deskOf(req.principal, req.body.desk) || "india" };
+  req.auditDetails = { assigned: result.assigned, requested: req.body.quantity, desk: batches.distributionDesk(req.principal, req.body.desk) || "india" };
   res.json(result);
 }));
 router.post("/distribute", run(async (req, res) => {
@@ -262,9 +264,13 @@ router.patch("/team/:id/9ance", access.crmStaff, run(async (req, res) => {
   req.auditDetails = { agent: req.params.id };
   res.json({ saved: true });
 }));
-const { canAssignCrm } = require("../services/adminPolicy");
 const assignmentAccess = (req, res, next) => !deskOf(req.principal) && canAssignCrm(req.principal) ? next() : res.sendStatus(403);
-router.get("/lead-assignments", assignmentAccess, run(async (req, res) => res.json(await clientAssignments.listLeads(req.query))));
+const leadAssignmentAccess = (req, res, next) => {
+  const desk = requestedAssignmentDesk(req);
+  if (desk === undefined) return assignmentAccess(req, res, next);
+  return canAssignSriLankaLeads(req.principal, desk) ? next() : res.sendStatus(403);
+};
+router.get("/lead-assignments", leadAssignmentAccess, run(async (req, res) => res.json(await clientAssignments.listLeads(req.query, req.query.desk))));
 router.get("/client-assignments", assignmentAccess, run(async (req, res) => res.json(await clientAssignments.options(req.query.ids))));
 router.get("/my-assigned-users", run(async (req, res) => res.json(await clientAssignments.mine(req.principal, req.query))));
 router.patch("/client-assignments/:id", assignmentAccess, run(async (req, res) => {
@@ -273,10 +279,10 @@ router.patch("/client-assignments/:id", assignmentAccess, run(async (req, res) =
   req.auditDetails = { clientId: req.params.id, agent: result.assignedTo };
   res.json(result);
 }));
-router.patch("/leads/:id/assignment", assignmentAccess, run(async (req, res) => {
+router.patch("/leads/:id/assignment", leadAssignmentAccess, run(async (req, res) => {
   const result = await clientAssignments.transfer(req.principal, req.params.id, req.body);
   req.auditEvent = "crm:lead-transferred";
-  req.auditDetails = { leadId: req.params.id, agent: result.assignedTo };
+  req.auditDetails = { leadId: req.params.id, agent: result.assignedTo, ...(req.body.desk && { desk: req.body.desk }) };
   res.json(result);
 }));
 router.patch("/leads/:id/reminder", run(async (req, res) => {
