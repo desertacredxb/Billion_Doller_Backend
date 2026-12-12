@@ -17,6 +17,7 @@ const { salesTargets, clearSalesReports } = require("../services/crmSalesTargets
 const ibWallet = require("../services/crmIbWallet.service");
 const batches = require("../services/crmDistribution.service");
 const countryDesk = require("../services/crmCountryDesk.service");
+const voigerReports = require("../services/crmVoigerReports.service");
 const { countryDesks, deskOf, canAssignSriLankaLeads } = require("../services/crmDeskScope");
 const { canManageLeadData, canAssignCrm } = require("../services/adminPolicy");
 const leadDataAccess = (req, res, next) => !deskOf(req.principal) && canManageLeadData(req.principal) ? next() : res.sendStatus(403);
@@ -126,7 +127,9 @@ for (const [desk, { slug, name }] of Object.entries(countryDesks)) {
 }
 
 router.post("/voiger/dial-number", run(async (req, res) => {
-  res.set("Cache-Control", "private, no-store").json(await countryDesk.dialableVoigerLead(req.principal, req.body?.leadId));
+  const { phone } = await countryDesk.dialableVoigerLead(req.principal, req.body?.leadId);
+  const dial = await voigerReports.prepareDial(req.principal.id, crm.asId(req.body.leadId), phone);
+  res.set("Cache-Control", "private, no-store").json(dial);
 }));
 
 router.patch("/leads/:id/name", run(async (req, res) => {

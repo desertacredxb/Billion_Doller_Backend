@@ -3,7 +3,7 @@ const { countryDeskIds } = require("../services/crmDeskScope");
 
 const schema = new mongoose.Schema({
   eventKey: { type: String, required: true, unique: true, maxlength: 160 },
-  kind: { type: String, required: true, enum: ["outcome", "hashmi", "indiavoice"] },
+  kind: { type: String, required: true, enum: ["outcome", "hashmi", "indiavoice", "voiger"] },
   providerCallId: { type: String, maxlength: 120 },
   customerPhone: { type: String, maxlength: 16, select: false },
   customerAnsweredAt: Date,

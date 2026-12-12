@@ -375,7 +375,7 @@ async function importOutcomes(rows) {
 // Read persisted customer attempts so a retry or an older import can repair a missed queue update.
 async function reconcileAttemptedLeads(leadIds, { calls = Call, leads = Lead } = {}) {
   const attempts = calls.aggregate([
-    { $match: { kind: { $in: ["hashmi", "indiavoice"] }, attempted: true,
+    { $match: { kind: { $in: ["hashmi", "indiavoice", "voiger"] }, attempted: true,
       lead: leadIds ? { $in: leadIds } : { $type: "objectId" } } },
     { $group: { _id: { lead: "$lead", agent: "$agent" }, lastAttempt: { $max: "$occurredAt" } } },
   ]).allowDiskUse(true).cursor({ batchSize: 200 });
@@ -404,9 +404,12 @@ async function reconcileAttemptedLeads(leadIds, { calls = Call, leads = Lead } =
 }
 
 async function progress(staff, date, now = new Date(), aliases = [], desk = null) {
+  const sriLanka = desk === SRI_LANKA;
+  const providers = sriLanka ? ["voiger"] : ["hashmi", "indiavoice"];
   const ids = staff.map(agent => agent._id);
+  const reportAliases = desk ? [] : aliases;
   const activeIds = new Set(ids.map(String));
-  const lookupIds = ids.concat(aliases.filter(alias => activeIds.has(String(alias.current))).map(alias => alias.previous));
+  const lookupIds = ids.concat(reportAliases.filter(alias => activeIds.has(String(alias.current))).map(alias => alias.previous));
   const [queues, counts, pickups] = await Promise.all([
     Lead.aggregate([
       { $match: { ...deskFilter(desk), assignedTo: { $in: ids }, ...readyFilter(now) } },
@@ -414,36 +417,41 @@ async function progress(staff, date, now = new Date(), aliases = [], desk = null
     ]),
     Call.aggregate([
       { $match: { agent: { $in: ids }, occurredAt: { $gte: date.start, $lt: date.end },
-        ...(desk ? { kind: "outcome" } : { refillDesk: { $nin: countryDeskIds } }) } },
+        ...(desk ? { kind: sriLanka ? { $in: ["outcome", "voiger"] } : "outcome" } :
+          { refillDesk: { $nin: countryDeskIds }, kind: { $ne: "voiger" } }) } },
       // Match older outcomes using their lead when the event predates desk-specific refills.
       ...(desk ? [
         { $lookup: { from: Lead.collection.name, localField: "lead", foreignField: "_id", as: "leadDesk",
           pipeline: [{ $project: { crmDesk: 1 } }] } },
-        { $match: { $or: [{ refillDesk: desk }, { refillDesk: null, "leadDesk.crmDesk": desk }] } },
+        { $match: { $or: [...(sriLanka ? [{ kind: "voiger" }] : []), { refillDesk: desk }, { refillDesk: null, "leadDesk.crmDesk": desk }] } },
       ] : []),
       { $group: {
         _id: "$agent",
-        verified: { $sum: { $cond: [{ $and: [{ $in: ["$kind", ["hashmi", "indiavoice"]] }, "$attempted"] }, 1, 0] } },
+        verified: { $sum: { $cond: [{ $and: [{ $in: ["$kind", providers] }, "$attempted"] }, 1, 0] } },
         kinds: { $addToSet: "$kind" },
         logged: { $sum: { $cond: [{ $eq: ["$kind", "outcome"] }, 1, 0] } },
         lastActivityAt: { $max: "$occurredAt" },
-        talkSeconds: { $sum: { $cond: [{ $in: ["$kind", ["hashmi", "indiavoice"]] }, "$talkSeconds", 0] } },
+        talkSeconds: { $sum: { $cond: [{ $in: ["$kind", providers] }, "$talkSeconds", 0] } },
+        ...(sriLanka && { missingTalkTime: { $max: { $cond: [{ $and: [
+          { $eq: ["$kind", "voiger"] }, "$connected", { $eq: [{ $ifNull: ["$talkSeconds", null] }, null] },
+        ] }, 1, 0] } } }),
       } },
     ]),
-    desk ? [] : confirmedCounts(date.start, date.end, lookupIds, aliases),
+    !desk || sriLanka ? confirmedCounts(date.start, date.end, lookupIds, reportAliases, desk) : [],
   ]);
   const byQueue = new Map(queues.map(item => [String(item._id), item.ready]));
   const byCall = new Map(counts.map(item => [String(item._id), item]));
   const byPickup = new Map(pickups.map(row => [String(row._id.agent), row]));
   return new Map(staff.map(agent => {
     const key = String(agent._id);
-    const { verified = 0, kinds = [], logged = 0, talkSeconds = 0, lastActivityAt = null } = byCall.get(key) || {};
+    const { verified = 0, kinds = [], logged = 0, talkSeconds = 0, lastActivityAt = null, missingTalkTime } = byCall.get(key) || {};
     const { unique = 0, repeats = 0, unresolved = 0 } = byPickup.get(key) || {};
     const dialer = isCountryDesk(agent.crmDesk) ? "external" : "9ance";
     const dialerMapped = dialer === "9ance" && Boolean(indiaVoiceConfigured() && agent.crmIndiaVoiceDeskphone && agent.crmIndiaVoiceAgentNumber);
-    const providerReported = kinds.includes("indiavoice");
+    const providerReported = kinds.includes(sriLanka ? "voiger" : "indiavoice");
     return [key, { ready: byQueue.get(key) || 0, verified, connected: unique + repeats + unresolved,
-      uniqueConnected: unique, logged, talkSeconds, lastActivityAt, dialer, dialerMapped, providerReported }];
+      uniqueConnected: unique, logged, talkSeconds, lastActivityAt, dialer, dialerMapped, providerReported,
+      ...(missingTalkTime && { talkTimeAvailable: false }) }];
   }));
 }
 

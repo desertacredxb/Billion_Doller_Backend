@@ -1,7 +1,8 @@
 const Call = require("../models/CrmCall");
 const Lead = require("../models/CrmLead");
+const { SRI_LANKA } = require("./crmDeskScope");
 const target = 90;
-async function confirmedCounts(start, end, ids, accountAliases = []) {
+async function confirmedCounts(start, end, ids, accountAliases = [], desk) {
   // Resolve reporting aliases before grouping by phone so overlapping pickups count once.
   const agent = accountAliases.length ? { $switch: {
     branches: accountAliases.map(({ previous, current }) => ({
@@ -10,8 +11,9 @@ async function confirmedCounts(start, end, ids, accountAliases = []) {
     default: "$agent",
   } } : "$agent";
   const range = { $gte: start, $lt: end };
+  const kinds = desk === SRI_LANKA ? ["voiger"] : ["hashmi", "indiavoice"];
   return Call.aggregate([
-      { $match: { ...(ids ? { agent: { $in: ids } } : {}), kind: { $in: ["hashmi", "indiavoice"] }, connected: true, $or: [
+      { $match: { ...(ids ? { agent: { $in: ids } } : {}), kind: { $in: kinds }, connected: true, $or: [
         { customerAnsweredAt: range }, { customerAnsweredAt: null, occurredAt: range },
       ] } },
       { $lookup: { from: Lead.collection.name, localField: "lead", foreignField: "_id", as: "leadRow", pipeline: [{ $project: { phone: 1 } }] } },
