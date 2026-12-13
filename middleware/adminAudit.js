@@ -6,7 +6,7 @@ function createAudit({ logs = AuditLog, now = () => new Date(), errorLog = () =>
     const requestId = crypto.randomUUID();
     res.set("X-Request-Id", requestId);
     res.on("finish", () => {
-      if (!req.principal?.isAdmin || !["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) return;
+      if (req.auditRecorded || !req.principal?.isAdmin || !["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) return;
       // Store route templates, not URLs, query strings, bodies, OTPs or credentials.
       const module = String(req.originalUrl || "").split("?")[0].split("/")[2];
       const resource = /^[a-z-]{1,40}$/i.test(module || "") ? `/api/${module}` : "/api";

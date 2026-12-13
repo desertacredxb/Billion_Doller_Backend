@@ -1,4 +1,4 @@
-const { formerAgents, rememberAgents, invalidateAgents } = require("./crmContactPrivacy");
+const { formerAgents, rememberAgents, invalidateAgents, privateContactsEnabled, phoneSuffixSearch } = require("./crmContactPrivacy");
 const { createHash, randomUUID } = require("node:crypto");
 const mongoose = require("mongoose");
 const { canAssignCrm } = require("./adminPolicy");
@@ -635,17 +635,23 @@ async function followUpReport(now = new Date()) {
   }) };
 }
 
-function searchFilter(value, fields = ["contactName", "name", "registrationName", "phone", "email", "leadId"]) {
+function searchFilter(value, fields = ["contactName", "name", "registrationName", "phone", "email", "leadId"], principal) {
   const keyword = clean(value, 80);
   if (!keyword) return {};
   const escaped = keyword.replace(/[.*+?^\u0024{}()|[\]\\]/g, "\\$&");
-  return { $or: fields.map(key => ({ [key]: { $regex: escaped, $options: "i" } })) };
+  const privateContacts = privateContactsEnabled(principal);
+  const matches = fields.flatMap(key => {
+    if (key !== "phone" || !privateContacts) return [{ [key]: { $regex: escaped, $options: "i" } }];
+    const suffix = phoneSuffixSearch(keyword);
+    return suffix ? [{ phone: { $regex: suffix } }] : [];
+  });
+  return matches.length ? { $or: matches } : { _id: { $in: [] } };
 }
 
 function leadFilter(principal, query) {
   const scope = staffScope(principal, query.scope, query.desk);
   if (canViewTeam(principal, query.scope) && query.agent) scope.assignedTo = asId(query.agent);
-  return { $and: [scope, searchFilter(query.search)] };
+  return { $and: [scope, searchFilter(query.search, undefined, principal)] };
 }
 
 const pipelineStages = ["new", "follow_up", "worked", "qualified", "account_opened", "closed"];
