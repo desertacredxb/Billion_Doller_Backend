@@ -128,6 +128,50 @@ test("a retired agent ID alone cannot initiate a call or reserve a lead", async 
   await assert.rejects(dial({ id }, lead, key), { status: 409, message: /9ance line pending/ });
 });
 
+test("private 9ance calling accepts only an assigned CRM record and keeps the destination server-side", async t => {
+  const previous = process.env.BDFX_CRM_PRIVATE_CONTACTS;
+  process.env.BDFX_CRM_PRIVATE_CONTACTS = "true";
+  t.after(() => { if (previous === undefined) delete process.env.BDFX_CRM_PRIVATE_CONTACTS; else process.env.BDFX_CRM_PRIVATE_CONTACTS = previous; });
+  const { dialNumber } = require("../services/crmDial.service");
+  const actor = { id, adminRole: "manager", permissions: ["crm"] };
+  const destination = "+12025550173";
+  const mapped = { ...staff, crmIndiaVoiceSipUser: "fixture-line" };
+  t.mock.method(Staff, "findOne", () => query(mapped));
+  t.mock.method(indiaVoice, "configured", () => true);
+  const call = t.mock.method(indiaVoice, "requestCall", async (phone, agent) => {
+    assert.equal(phone, destination);
+    assert.deepEqual(agent, mapped);
+    return { state: "accepted", callId: "test-call" };
+  });
+  const reserve = t.mock.method(Lead, "findOneAndUpdate", filter => {
+    assert.equal(String(filter._id), lead);
+    assert.equal(String(filter.assignedTo), id);
+    assert.equal(filter.assignmentPending.$ne, true);
+    assert.equal(filter.status.$ne, "closed");
+    assert.deepEqual(filter.lastOutcome.$nin, ["do_not_call", "number_not_in_use"]);
+    assert.match(destination, filter.phone.$regex);
+    assert.doesNotMatch("+971501234567", filter.phone.$regex);
+    return query({ phone: destination });
+  });
+  t.mock.method(Lead, "updateOne", async (filter, update) => {
+    assert.equal(String(filter.assignedTo), id);
+    assert.equal(filter["dialRequest.key"], key);
+    assert.equal(update.$set["dialRequest.callId"], "test-call");
+  });
+  await assert.rejects(dialNumber(actor, destination, key, mapped.crmIndiaVoiceSipUser), { status: 403 });
+  await assert.rejects(dial(actor, lead, key, mapped.crmIndiaVoiceSipUser), { status: 403 });
+  await assert.rejects(dial({ ...actor, permissions: ["crm_view"] }, lead, key), { status: 403 });
+  await assert.rejects(dial({ ...actor, crmDesk: "sri_lanka" }, lead, key), { status: 409 });
+  assert.equal(reserve.mock.callCount(), 0);
+  assert.deepEqual(await dial(actor, lead, key), { state: "accepted", mode: "live", provider: "9ance" });
+  reserve.mock.mockImplementation(() => query(null));
+  const current = t.mock.method(Lead, "findOne", () => query(null));
+  await assert.rejects(dial(actor, lead, key), { status: 404 });
+  current.mock.mockImplementation(() => query({ phone: destination, dialRequest: { key, state: "accepted", provider: "9ance" } }));
+  assert.deepEqual(await dial(actor, lead, key), { state: "accepted", mode: "live", provider: "9ance" });
+  assert.equal(call.mock.callCount(), 1);
+});
+
 test("CRM dial pad claims a new or distributable number and reserves the call in the same write", async t => {
   const { dialNumber } = require("../services/crmDial.service");
   const User = require("../models/User");

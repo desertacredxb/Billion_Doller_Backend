@@ -117,7 +117,7 @@ async function listIbClients(principal, query) {
   // Follow the IB portal's stable link first. Only legacy signups use the original referral code.
   const referrals = { $or: [{ referredByIB: { $in: links.map(link => link.broker._id) } },
     { referredByIB: null, referralCode: { $in: [...byCode.keys()] } }] };
-  const filter = { $and: [referrals, searchFilter(query.search, ["fullName", "email", "phone"])] };
+  const filter = { $and: [referrals, searchFilter(query.search, ["fullName", "email", "phone"], principal)] };
   const clientPage = User.find(filter).select("fullName email phone createdAt isVerified referredByIB referralCode")
     .sort({ createdAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit);
   if (result.ownDashboard) clientPage.select("isKycVerified");

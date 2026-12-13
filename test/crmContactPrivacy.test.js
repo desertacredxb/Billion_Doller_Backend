@@ -83,3 +83,54 @@ test("typed-number dialing can echo only the caller's input while lead lookups s
   assert.equal((await send({ phone: "+12025550173" }, { phone: destination })).phone, "••••••");
   assert.equal((await send({ phone: destination }, { phone: destination, email })).phone, "••••••");
 });
+
+test("private contacts mask all staff and manager responses, including the provider and nested contact fields", async () => {
+  const phone = "+12025550173";
+  const noFormerContacts = { ids: new Set(), emails: new Set(), phones: new Set() };
+  const fields = { phone, phoneNumbers: [12025550173], customer_mobile_number: "+1 (202) 555-0173",
+    note: "Callback after 2026-12-15. Use +1 (202) 555-0173.", link: "https://example.invalid/?tel=%2B12025550173",
+    phoneVerifiedAt: "2026-12-14T15:00:00.000Z", accountNo: "333561688", indiaVoiceDeskphone: "*12345",
+    state: { whatsapp: "connected" } };
+  function read(role, path, body) {
+    return new Promise(resolve => {
+      const res = { set(name, value) { assert.equal(name, "Cache-Control"); assert.equal(value, "private, no-store"); }, json: resolve };
+      const req = { principal: { id: old, adminRole: role }, method: "POST", originalUrl: path, body: { phone } };
+      protectStaffContacts(async () => noFormerContacts, { BDFX_CRM_PRIVATE_CONTACTS: "true" })(req, res, () => res.json(body));
+    });
+  }
+  for (const path of ["/api/crm/leads", "/api/crm/lead-assignments", "/api/crm/overview", "/api/crm/leads/record/history",
+    "/api/crm/my-assigned-users", "/api/auth/users"]) {
+    const masked = await read("manager", path, { rows: [fields] });
+    assert.doesNotMatch(JSON.stringify(masked), /12025550173|202\) 555-0173/);
+    assert.deepEqual(masked.rows[0], { ...fields, phone: "XXXXX50173", phoneNumbers: ["XXXXX50173"],
+      customer_mobile_number: "XXXXX50173", note: "Callback after 2026-12-15. Use XXXXX50173.",
+      link: "https://example.invalid/?tel=XXXXX50173" });
+  }
+  assert.deepEqual(await read("manager", "/api/crm/browser-dial", { phone }), { phone: "XXXXX50173" });
+  assert.deepEqual(await read("owner", "/api/crm/leads", fields), fields);
+});
+
+test("private CRM phone search matches only the visible suffix", t => {
+  const { searchFilter } = require("../services/crm.service");
+  const previous = process.env.BDFX_CRM_PRIVATE_CONTACTS;
+  process.env.BDFX_CRM_PRIVATE_CONTACTS = "true";
+  t.after(() => { if (previous === undefined) delete process.env.BDFX_CRM_PRIVATE_CONTACTS; else process.env.BDFX_CRM_PRIVATE_CONTACTS = previous; });
+  const manager = { adminRole: "manager" };
+  for (const keyword of ["+12025550173", "12025", "2025"]) {
+    const match = searchFilter(keyword, undefined, manager).$or.find(item => item.phone);
+    assert.ok(!match || !new RegExp(match.phone.$regex).test("+12025550173"));
+  }
+  for (const keyword of ["50173", "XXXXX50173"]) {
+    const suffix = searchFilter(keyword, undefined, manager).$or.find(item => item.phone).phone.$regex;
+    assert.match("+1 (202) 555-0173", new RegExp(suffix));
+  }
+  assert.ok(searchFilter("+12025550173", undefined, { adminRole: "owner" }).$or.some(item => item.phone));
+});
+
+test("a pilot can enable privacy for one CRM staff login without changing other desks", () => {
+  const { privateContactsEnabled } = require("../services/crmContactPrivacy");
+  const pilot = { BDFX_CRM_PRIVATE_CONTACTS: old };
+  assert.equal(privateContactsEnabled({ id: old, adminRole: "manager" }, pilot), true);
+  assert.equal(privateContactsEnabled({ id: next, adminRole: "manager", crmDesk: "sri_lanka" }, pilot), false);
+  assert.equal(privateContactsEnabled({ id: old, adminRole: "owner" }, pilot), false);
+});

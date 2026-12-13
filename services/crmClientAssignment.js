@@ -1,4 +1,4 @@
-const { formerAgents, rememberAgents, invalidateAgents } = require("./crmContactPrivacy");
+const { formerAgents, rememberAgents, invalidateAgents, privateContactsEnabled } = require("./crmContactPrivacy");
 const { randomUUID } = require("node:crypto");
 const mongoose = require("mongoose");
 const User = require("../models/User");
@@ -17,9 +17,9 @@ function associated(lead) {
 
 const agentOption = a => ({ id: String(a._id), name: a.fullName || a.email });
 
-async function listLeads(query, desk) {
+async function listLeads(query, desk, principal) {
   const page = pageNumber(query.page), limit = 25;
-  const filter = { ...transferableLead, ...deskFilter(desk), ...searchFilter(query.search) };
+  const filter = { ...transferableLead, ...deskFilter(desk), ...searchFilter(query.search, undefined, principal) };
   if (query.agent === "unassigned") filter.assignedTo = null;
   else if (query.agent) filter.assignedTo = asId(query.agent);
   const [leads, total, staff] = await Promise.all([
@@ -109,7 +109,7 @@ async function mine(principal, query) {
   if (principal.adminRole !== "manager" || !principal.permissions?.includes("crm")) throw new CrmError(403, "Staff CRM access required.");
   const page = pageNumber(query.page), limit = 25;
   if (deskOf(principal)) return { rows: [], total: 0, page, limit };
-  const filter = { crmAssignedAgent: asId(principal.id), ...searchFilter(query.search, ["fullName", "email", "phone"]) };
+  const filter = { crmAssignedAgent: asId(principal.id), ...searchFilter(query.search, ["fullName", "email", "phone"], principal) };
   const [rows, total] = await Promise.all([
     User.find(filter).select("fullName email phone").sort({ fullName: 1, _id: 1 }).skip((page - 1) * limit).limit(limit).lean(),
     User.countDocuments(filter),
@@ -122,8 +122,12 @@ async function mine(principal, query) {
     const key = associated(lead);
     if (key) byUser.set(key, byUser.has(key) ? null : formatLead(lead));
   }
-  return { rows: rows.map(u => ({ id: String(u._id), name: u.fullName, email: u.email, phone: u.phone,
-    lead: byUser.get(String(u._id)) || null })), total, page, limit };
+  return { rows: rows.map(u => {
+    const key = String(u._id);
+    const lead = byUser.get(key) || null;
+    return { id: key, name: u.fullName, email: u.email, phone: lead?.phone || u.phone, lead,
+      canAddMobile: privateContactsEnabled(principal) && !u.phone?.trim() && !byUser.has(key) };
+  }), total, page, limit };
 }
 
-module.exports = { options, assign, transfer, mine, listLeads };
+module.exports = { options, assign, transfer, mine, listLeads, binding, associated };

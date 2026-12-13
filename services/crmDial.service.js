@@ -7,6 +7,7 @@ const Staff = require("../models/AdminAccount");
 const indiaVoice = require("./crmIndiaVoice.service");
 const { CrmError, asId, assertRequestId, staffFilter, contactable, bankFilter, ensureCrmIndexes } = require("./crm.service");
 const { countryDesks, mainDesk, deskOf } = require("./crmDeskScope");
+const { privateContactsEnabled } = require("./crmContactPrivacy");
 
 async function claimDialPadNumber(phone, assignedTo, request, available) {
   // A client can already have an assigned agent before registration intake creates their lead.
@@ -49,6 +50,7 @@ async function claimDialPadNumber(phone, assignedTo, request, available) {
 }
 
 async function dialNumber(principal, value, key, browserUser) {
+  if (privateContactsEnabled(principal)) throw new CrmError(403, "Call from an assigned CRM record.");
   if (typeof browserUser !== "string" || !browserUser) throw new CrmError(400, "Connect your assigned CRM headset.");
   const phone = typeof value === "string" && value.length <= 50 && identity.normalizePhone(value);
   if (!phone) throw new CrmError(400, "Enter a valid phone number with country code.");
@@ -62,6 +64,10 @@ async function dial(principal, leadId, key, browserUser) {
 
 async function startDial(principal, target, key, browserUser) {
   assertRequestId(key);
+  const privateContacts = privateContactsEnabled(principal);
+  if (privateContacts && (browserUser !== undefined || !principal.permissions?.includes("crm"))) {
+    throw new CrmError(403, "Call from an assigned CRM record.");
+  }
   const desk = deskOf(principal);
   if (desk) throw new CrmError(409, "Use your " + countryDesks[desk].name + " desk dialer to call.");
   const assignedTo = asId(principal.id);
@@ -73,7 +79,7 @@ async function startDial(principal, target, key, browserUser) {
   if (browserCall && (!agent.crmIndiaVoiceSipUser || agent.crmIndiaVoiceSipUser !== browserUser)) {
     throw new CrmError(409, "Refresh the CRM and connect your assigned 9ance headset.");
   }
-  if (!browserCall && agent.crmIndiaVoiceSipUser) {
+  if (!privateContacts && !browserCall && agent.crmIndiaVoiceSipUser) {
     throw new CrmError(409, "Use the headset in the CRM to call from this account.");
   }
   const now = new Date();
@@ -85,14 +91,19 @@ async function startDial(principal, target, key, browserUser) {
   const lead = await Lead.findOneAndUpdate({
     ...mainDesk, ...target, assignedTo, status: { $ne: "closed" }, ...contactable,
     ...(target.phone && { lastOutcome: { $nin: ["do_not_call", "number_not_in_use"] } }), ...available,
+    ...(privateContacts && { phone: { $regex: /^\+(?!971)[1-9]\d{6,14}$/ }, assignmentPending: { $ne: true },
+      lastOutcome: { $nin: ["do_not_call", "number_not_in_use"] } }),
   }, { $set: { dialRequest: request } }, { new: true }).lean();
   if (!lead) {
-    const current = await Lead.findOne({ ...mainDesk, ...target, assignedTo }).select("dialRequest status lastOutcome").lean();
+    const current = await Lead.findOne({ ...mainDesk, ...target, assignedTo }).select("dialRequest status lastOutcome assignmentPending phone").lean();
     if (!current && target.phone) return claimDialPadNumber(target.phone, assignedTo, request, available);
     if (!current) throw new CrmError(404, "Assigned lead not found.");
     if (target.phone && current.lastOutcome === "number_not_in_use") throw new CrmError(409, "This number is marked as not in use.");
     if (current.lastOutcome === "do_not_call") throw new CrmError(409, "This lead is marked Do not call back.");
     if (current.status === "closed") throw new CrmError(409, "This lead is closed.");
+    if (privateContacts && (current.assignmentPending || current.lastOutcome === "number_not_in_use" || !/^\+(?!971)[1-9]\d{6,14}$/.test(current.phone || ""))) {
+      throw new CrmError(409, "This CRM lead is not available for calling.");
+    }
     if (browserCall && current.dialRequest?.key === key) throw new CrmError(409, "This call was already requested.");
     if (current.dialRequest?.key === key) {
       if (current.dialRequest.provider !== provider) throw new CrmError(409, "This previous call was already requested.");

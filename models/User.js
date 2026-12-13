@@ -7,6 +7,7 @@ const userSchema = new mongoose.Schema(
     fullName: { type: String, required: true },
     crmFormerAgents: { type: [mongoose.Schema.Types.ObjectId], default: undefined, index: true, select: false },
     crmAssignedAgent: { type: mongoose.Schema.Types.ObjectId, ref: "AdminAccount", index: true, select: false },
+    crmMobileRevision: { type: Number, select: false },
     gender: { type: String },
     email: { type: String, required: true, unique: true },
     phone: { type: String, required: true, unique: true },

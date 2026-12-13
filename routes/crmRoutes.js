@@ -8,6 +8,8 @@ const clientAssignments = require("../services/crmClientAssignment");
 const refills = require("../services/crmOutcomeRefill.service");
 const referrals = require("../services/crmIbClients.service");
 const dialer = require("../services/crmDial.service");
+const mobile = require("../services/crmMobile.service");
+const { privateContactsEnabled } = require("../services/crmContactPrivacy");
 const indiaVoice = require("../services/crmIndiaVoice.service");
 const { AUDIO_LIMIT, createCrmAssistant } = require("../services/crmAssistant.service");
 
@@ -54,7 +56,8 @@ router.post("/assistant/transcribe", (req, res, next) => uploadQuestion(req, res
 
 router.get("/overview", run(async (req, res) => {
   const report = await crm.overview(req.principal, req.query.day, req.query.scope, req.query.desk);
-  res.set("Cache-Control", "no-store").json({ ...report, indiaVoiceConfigured: indiaVoice.configured() });
+  res.set("Cache-Control", "no-store").json({ ...report, indiaVoiceConfigured: indiaVoice.configured(),
+    privateContacts: privateContactsEnabled(req.principal) });
 }));
 router.get("/calling-period", run(async (req, res) => {
   res.set("Cache-Control", "no-store").json(await callingPeriod(req.principal, req.query.from, req.query.through, req.query.period, req.query.desk));
@@ -127,9 +130,16 @@ for (const [desk, { slug, name }] of Object.entries(countryDesks)) {
 }
 
 router.post("/voiger/dial-number", run(async (req, res) => {
+  if (privateContactsEnabled(req.principal)) throw new crm.CrmError(503, "Private Voiger calling is awaiting provider setup.");
   const { phone } = await countryDesk.dialableVoigerLead(req.principal, req.body?.leadId);
   const dial = await voigerReports.prepareDial(req.principal.id, crm.asId(req.body.leadId), phone);
   res.set("Cache-Control", "private, no-store").json(dial);
+}));
+
+router.patch("/leads/:id/mobile", run(async (req, res) => {
+  const result = await mobile.updateLeadMobile(req.principal, req.params.id, req.body, res.get("X-Request-Id"));
+  req.auditRecorded = true;
+  res.json(result);
 }));
 
 router.patch("/leads/:id/name", run(async (req, res) => {
@@ -273,9 +283,14 @@ const leadAssignmentAccess = (req, res, next) => {
   if (desk === undefined) return assignmentAccess(req, res, next);
   return canAssignSriLankaLeads(req.principal, desk) ? next() : res.sendStatus(403);
 };
-router.get("/lead-assignments", leadAssignmentAccess, run(async (req, res) => res.json(await clientAssignments.listLeads(req.query, req.query.desk))));
+router.get("/lead-assignments", leadAssignmentAccess, run(async (req, res) => res.json(await clientAssignments.listLeads(req.query, req.query.desk, req.principal))));
 router.get("/client-assignments", assignmentAccess, run(async (req, res) => res.json(await clientAssignments.options(req.query.ids))));
 router.get("/my-assigned-users", run(async (req, res) => res.json(await clientAssignments.mine(req.principal, req.query))));
+router.patch("/my-assigned-users/:id/mobile", run(async (req, res) => {
+  const result = await mobile.addAssignedUserMobile(req.principal, req.params.id, req.body?.phone, res.get("X-Request-Id"));
+  req.auditRecorded = true;
+  res.json(result);
+}));
 router.patch("/client-assignments/:id", assignmentAccess, run(async (req, res) => {
   const result = await clientAssignments.assign(req.params.id, req.body);
   req.auditEvent = "crm:client-assigned";
@@ -312,6 +327,7 @@ router.post("/browser-dial", run(async (req, res) => {
   res.set("Cache-Control", "no-store").json(result);
 }));
 router.post("/browser-dial/attempt", run(async (req, res) => {
+  if (privateContactsEnabled(req.principal)) throw new crm.CrmError(403, "Call from an assigned CRM record.");
   await dialer.markBrowserAttempt(req.principal, req.body?.phone, req.body?.requestId);
   res.sendStatus(204);
 }));
@@ -319,6 +335,7 @@ router.post("/leads/:id/dial", run(async (req, res) => {
   res.json(await dialer.dial(req.principal, req.params.id, req.body?.requestId));
 }));
 router.post("/dial-by-number", run(async (req, res) => {
+  if (privateContactsEnabled(req.principal)) throw new crm.CrmError(403, "Call from an assigned CRM record.");
   const lead = await crm.assignedLeadByPhone(req.principal, req.body?.phone);
   res.json(await dialer.dial(req.principal, lead, req.body?.requestId));
 }));
