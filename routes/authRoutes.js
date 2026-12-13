@@ -25,6 +25,7 @@ const upload = require("../middleware/cloudinaryUploader");
 const auth = require("../middleware/authMiddleware");
 const access = require("../middleware/accessControl");
 const { canApproveTrading } = require("../services/adminPolicy");
+const { privateContactsEnabled } = require("../services/crmContactPrivacy");
 const adminAuth = require("../controllers/adminAuthController");
 const { rateLimit } = require("express-rate-limit");
 const adminLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: "draft-7", legacyHeaders: false,
@@ -59,7 +60,10 @@ router.use(auth, access.principal);
 router.post("/admin/session/activity", access.admin, adminAuth.renewSession);
 router.get("/admin/session", access.admin, (req, res) => {
   res.set("Cache-Control", "no-store");
-  res.json({ email: req.principal.email, fullName: req.principal.fullName, role: req.principal.adminRole, permissions: req.principal.permissions, contactRevision: req.principal.contactRevision || 0 });
+  const revision = req.principal.contactRevision || 0;
+  // Refresh open CRM tabs when their contact visibility changes without ending the session.
+  const contactRevision = privateContactsEnabled(req.principal) ? -revision - 1 : revision;
+  res.json({ email: req.principal.email, fullName: req.principal.fullName, role: req.principal.adminRole, permissions: req.principal.permissions, contactRevision });
 });
 router.get("/users", access.admin, getAllUsers);
 router.post("/registration/:id/owner-approve", access.owner, registration.ownerApproveRegistration);

@@ -153,8 +153,8 @@ function protectStaffContacts(load = responseContacts, env = process.env) {
       const staff = principal?.adminRole === "manager";
       const ibPortal = principal?.isAdmin === false && path.startsWith("/api/ib/");
       const privatePhones = privateContactsEnabled(principal, env);
-      if ((!staff && !ibPortal) || !body ||
-          (!privatePhones && ["/api/auth/admin/session", "/api/crm/overview"].includes(path))) return send(body);
+      const overview = path === "/api/crm/overview";
+      if ((!staff && !ibPortal) || !body || path === "/api/auth/admin/session" || (overview && !privatePhones)) return send(body);
       // Only echo a manually supplied dial-pad number after the dialer authorizes it.
       // Lookups by lead ID and every other contact-bearing response still use normal masking.
       if (!privatePhones && staff && req.method === "POST" && path === "/api/crm/browser-dial" && !req.body?.leadId &&
@@ -162,7 +162,7 @@ function protectStaffContacts(load = responseContacts, env = process.env) {
           body.phone === normalizePhone(req.body?.phone)) return send(body);
       const serialized = JSON.stringify(body);
       if (!hasContact.test(serialized)) return send(body);
-      Promise.resolve().then(() => load(principal)).then(hidden => {
+      Promise.resolve().then(() => overview ? emptyContacts() : load(principal)).then(hidden => {
         if (privatePhones || hidden.privatePhones) res.set("Cache-Control", "private, no-store");
         return send(maskContacts(body, hidden, serialized, privatePhones || hidden.privatePhones));
       }).catch(() => {
