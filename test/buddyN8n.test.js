@@ -109,3 +109,35 @@ test("company finance requires its reporting key and a valid reporting day", asy
   assert.equal(invalid.status, 400);
   assert.equal(invalid.headers.get("cache-control"), "no-store");
 });
+
+test("payroll calling history uses the existing private reporting key and an explicit Dubai payroll month", async t => {
+  const express = require("express");
+  const key = "a".repeat(48);
+  const report = { month: "2026-12", from: "2026-11-21", through: "2026-12-13", target: 90, agents: [] };
+  const app = express();
+  let requested;
+  app.use(createRouter({ env: { ...env, BDFX_N8N_BUSINESS_REPORT_TOKEN: key }, payrollReport: async month => {
+    requested = month;
+    return report;
+  } }));
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await new Promise(resolve => server.once("listening", resolve));
+  const url = `http://127.0.0.1:${server.address().port}/crm-payroll-calls`;
+  const headers = { "X-BDFX-Business-Report-Key": key };
+  assert.equal((await fetch(url + "?month=2026-12")).status, 401);
+  assert.equal((await fetch(url + "?month=2026-12&extra=true", { headers })).status, 400);
+  assert.equal(requested, undefined);
+  const response = await fetch(url + "?month=2026-12", { headers });
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await response.json(), report);
+  assert.equal(requested, "2026-12");
+});
+
+test("payroll calling periods run from the previous month's 21st to the current month's 20th", () => {
+  const { payrollDates } = require("../services/crmPayrollCalls.service");
+  assert.deepEqual(payrollDates("2027-01", "2026-12-21"), { from: "2026-12-21", through: "2026-12-21" });
+  assert.deepEqual(payrollDates("2026-12", "2026-12-21"), { from: "2026-11-21", through: "2026-12-20" });
+  assert.throws(() => payrollDates("2027-01", "2026-12-20"), /Choose a started/);
+  assert.throws(() => payrollDates("2026-13", "2026-12-21"), /Choose a valid/);
+});
