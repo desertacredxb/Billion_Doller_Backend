@@ -7,8 +7,9 @@ const { createDailyReportService } = require("../services/bdfxDailyReport.servic
 const { createTelegramQueryService, TOPICS } = require("../services/bdfxTelegramQuery.service");
 const { createOperationsAssistant } = require("../services/bdfxOperationsAssistant.service");
 const { followUpReport } = require("../services/crm.service");
+const { payrollCallReport } = require("../services/crmPayrollCalls.service");
 const { createAgentRegistrationNotices } = require("../services/agentRegistrationNotices.service");
-function createRouter({ env = process.env, worker = createWorker({ env }), buddy = createBuddyService({ env, worker }), report = createReportService(), dailyReport = createDailyReportService(), telegramQuery = createTelegramQueryService({ dailyReport }), operationsAssistant = createOperationsAssistant({ env, query: telegramQuery }), crmReport = followUpReport, registrationNotices = createAgentRegistrationNotices({ env }) } = {}) {
+function createRouter({ env = process.env, worker = createWorker({ env }), buddy = createBuddyService({ env, worker }), report = createReportService(), dailyReport = createDailyReportService(), telegramQuery = createTelegramQueryService({ dailyReport }), operationsAssistant = createOperationsAssistant({ env, query: telegramQuery }), crmReport = followUpReport, payrollReport = payrollCallReport, registrationNotices = createAgentRegistrationNotices({ env }) } = {}) {
   const router = express.Router();
   router.use((_req, res, next) => { res.set({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow" }); next(); });
   const limit = maximum => rateLimit({ windowMs: 900000, limit: maximum, standardHeaders: "draft-7", legacyHeaders: false,
@@ -102,6 +103,17 @@ function createRouter({ env = process.env, worker = createWorker({ env }), buddy
     if (Object.keys(req.query).length) return res.status(400).json({ code: "INVALID_REPORT_QUERY" });
     try { res.json(await crmReport()); }
     catch { res.status(503).json({ code: "REPORT_UNAVAILABLE" }); }
+  });
+  router.get("/crm-payroll-calls", limit(120), operationsAuth, async (req, res) => {
+    if (Object.keys(req.query).length !== 1 || typeof req.query.month !== "string") {
+      return res.status(400).json({ code: "INVALID_REPORT_PERIOD" });
+    }
+    try {
+      res.set("Cache-Control", "no-store").json(await payrollReport(req.query.month));
+    } catch (error) {
+      if (error.status === 400) return res.status(400).json({ code: "INVALID_REPORT_PERIOD" });
+      res.status(503).json({ code: "REPORT_UNAVAILABLE" });
+    }
   });
   router.post("/agent-registrations/claim", limit(60), operationsAuth, async (_req, res) => {
     try {
