@@ -9,6 +9,9 @@ const cors = require("cors");
 require("dotenv").config();
 
 const connect = require("./config/db");
+const { retryDatabaseStartup, isDatabaseUnavailable } = connect;
+const mongoose = require("mongoose");
+const { createHealth, liveness } = require("./controllers/healthController");
 const authRoutes = require("./routes/authRoutes");
 const brokerRoutes = require("./routes/brokerRoutes");
 const moneyplantRoutes = require("./routes/moneyplant.routes");
@@ -30,7 +33,7 @@ const { createAudit } = require("./middleware/adminAudit");
 const enquiryNotifications = require("./services/enquiryNotifications.service");
 const { checkOnStartup } = require("./services/veriffReadiness.service");
 
-const startServer = async () => {
+async function prepareStartup() {
   await connect(); // ⛔ BLOCK until Mongo connects
   await require("./services/depositCredit.service").checkDepositReadiness();
   await checkOnStartup();
@@ -48,6 +51,10 @@ const startServer = async () => {
     console.error("Support chat storage preflight unavailable; saved sessions require storage recovery.");
   }
   await require("./services/adminBootstrap.service").run();
+}
+
+const startServer = async () => {
+  await retryDatabaseStartup(prepareStartup);
   enquiryNotifications.start();
   require("./services/ticketNotifications.service").start();
 
@@ -55,7 +62,8 @@ const startServer = async () => {
   app.set("trust proxy", 1);
 
   app.use(cors());
-  app.get("/health", require("./controllers/healthController").createHealth({ connection: require("mongoose").connection }));
+  app.get("/health", createHealth({ connection: mongoose.connection }));
+  app.get("/live", liveness);
   app.use("/api", createAudit());
   app.use("/api", require("./services/crmContactPrivacy").protectStaffContacts());
   if (!require("./services/veriff.service").isEnabled()) {
@@ -97,6 +105,11 @@ const startServer = async () => {
   app.use((error, req, res, next) => {
     if (res.headersSent) return next(error);
     console.error("Request failed:", error.name || "Error");
+    const disconnected = error.name === "MongooseError" && mongoose.connection.readyState !== 1;
+    if (req.originalUrl.startsWith("/api/auth/admin/") && (disconnected || isDatabaseUnavailable(error))) {
+      return res.status(503).set("Retry-After", "5").set("Cache-Control", "no-store")
+        .json({ message: "BDFX sign-in is temporarily unavailable. Please try again shortly." });
+    }
     const status = error.type === "entity.too.large" ? 413 : error.type === "entity.parse.failed" ? 400 : 500;
     res.status(status).json({ message: status === 413 ? "This request is too large." : status === 400 ? "Enter valid request details." : "Unable to complete this request. Please try again shortly." });
   });
@@ -118,4 +131,7 @@ const startServer = async () => {
   require("./controllers/veriffController").startApprovalReconciliation();
 };
 
-startServer();
+startServer().catch(error => {
+  console.error("BDFX startup failed:", error?.name || "Error");
+  process.exit(1);
+});

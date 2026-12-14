@@ -1,36 +1,40 @@
-// const mongoose = require("mongoose");
-// require("dotenv").config();
-
-// const connect = () => {
-//   const MongoURL = process.env.MONGO_URI;
-//   const DB = process.env.DB;
-
-//   mongoose
-//     .connect(`${MongoURL}/${DB}`, {})
-//     .then(() => console.log("🚀 DataBase Connected"))
-//     .catch((reason) => {
-//       console.log(`💩 Unable to connect to DataBase \n${reason}`);
-//     });
-// };
-
-// module.exports = { connect };
-
 const mongoose = require("mongoose");
+const { setTimeout: sleep } = require("node:timers/promises");
 require("dotenv").config();
 
 mongoose.set("bufferCommands", false); // 🚀 prevents 10s buffering
 
-const connectDB = async () => {
-  try {
-    await mongoose.connect(`${process.env.MONGO_URI}/${process.env.DB}`, {
-      serverSelectionTimeoutMS: 5000,
-    });
+const connectionErrors = new Set([
+  "MongooseServerSelectionError", "MongoServerSelectionError", "MongoNetworkError",
+  "MongoNetworkTimeoutError", "MongoNotConnectedError", "MongoTopologyClosedError",
+]);
+const primaryUnavailable = new Set(["NotWritablePrimary", "PrimarySteppedDown", "ShutdownInProgress"]);
 
-    console.log("✅ MongoDB Connected");
-  } catch (error) {
-    console.error("❌ MongoDB connection failed:", error);
-    process.exit(1); // stop app if DB fails
+function isDatabaseUnavailable(error) {
+  return connectionErrors.has(error?.name) || primaryUnavailable.has(error?.codeName);
+}
+
+async function retryDatabaseStartup(startup, { wait = sleep, logger = console } = {}) {
+  let delay = 1000;
+  for (;;) {
+    try {
+      await startup();
+      return;
+    } catch (error) {
+      if (!isDatabaseUnavailable(error)) throw error;
+      // Allow time for a primary election without restarting the process or hammering Atlas.
+      logger.warn("MongoDB temporarily unavailable during startup. Retrying in " + delay + " ms.");
+      await wait(delay);
+      delay = Math.min(delay * 2, 30_000);
+    }
   }
-};
+}
+
+async function connectDB() {
+  await mongoose.connect(`${process.env.MONGO_URI}/${process.env.DB}`, { serverSelectionTimeoutMS: 5000 });
+  console.log("✅ MongoDB Connected");
+}
 
 module.exports = connectDB;
+module.exports.retryDatabaseStartup = retryDatabaseStartup;
+module.exports.isDatabaseUnavailable = isDatabaseUnavailable;
