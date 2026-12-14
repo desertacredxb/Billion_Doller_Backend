@@ -20,7 +20,7 @@ const ibWallet = require("../services/crmIbWallet.service");
 const batches = require("../services/crmDistribution.service");
 const countryDesk = require("../services/crmCountryDesk.service");
 const voigerReports = require("../services/crmVoigerReports.service");
-const { countryDesks, deskOf, canAssignSriLankaLeads } = require("../services/crmDeskScope");
+const { countryDesks, deskOf, canAssignSriLankaLeads, canManageSriLankaLeadData } = require("../services/crmDeskScope");
 const { canManageLeadData, canAssignCrm } = require("../services/adminPolicy");
 const leadDataAccess = (req, res, next) => !deskOf(req.principal) && canManageLeadData(req.principal) ? next() : res.sendStatus(403);
 const router = express.Router();
@@ -86,10 +86,12 @@ router.get("/data-banks", access.owner, run(async (_req, res) => res.json(await 
 
 for (const [desk, { slug, name }] of Object.entries(countryDesks)) {
   const path = "/" + slug;
-  router.get(path, access.owner, run(async (req, res) => {
+  const dataAccess = (req, res, next) => canManageSriLankaLeadData(req.principal, desk) ? next() : access.owner(req, res, next);
+  router.get(path, dataAccess, run(async (req, res) => {
+    const owner = req.principal.adminRole === "owner";
     const [agents, leads, available] = await Promise.all([
-      countryDesk.deskAgents(desk),
-      crm.listLeads(req.principal, { desk, page: req.query.page, search: req.query.search }),
+      countryDesk.deskAgents(desk, { includeOtherDesks: owner }),
+      crm.listLeads(req.principal, { desk, page: req.query.page, search: req.query.search }, owner ? undefined : desk),
       countryDesk.availableDeskLeads(desk),
     ]);
     res.json({ agents, leads, available });
@@ -111,21 +113,26 @@ for (const [desk, { slug, name }] of Object.entries(countryDesks)) {
     res.json({ ...result, queueReady });
   }));
 
-  router.post(path + "/import", access.owner, uploadCountryBatch, run(async (req, res) => {
+  router.post(path + "/import", dataAccess, uploadCountryBatch, run(async (req, res) => {
+    const owner = req.principal.adminRole === "owner";
+    if (!owner && req.body?.agent !== "bank") throw new crm.CrmError(400, "Import leads into the " + name + " Data Bank, then choose recipients in Bulk assign leads.");
     let rows = req.body?.rows;
     if (typeof rows === "string") {
       try { rows = JSON.parse(rows); }
       catch { throw new crm.CrmError(400, "The " + name + " lead batch could not be read."); }
     }
     const agent = req.body?.agent === "bank" ? null : req.body?.agent;
-    const result = await countryDesk.importDeskLeads(desk, agent, rows, req.body?.source);
+    const result = await countryDesk.importDeskLeads(desk, agent, rows, req.body?.source, { moveIndiaLeads: owner });
     req.auditEvent = "crm:" + slug + "-leads-imported";
     req.auditDetails = { agent, imported: result.imported, moved: result.moved, duplicates: result.duplicates, otherDesk: result.otherDesk };
     res.json(result);
   }));
 
-  router.post(path + "/distribute", access.owner, run(async (_req, res) => {
-    res.json(await refills.distributeWithRefills(desk));
+  router.post(path + "/distribute", dataAccess, run(async (req, res) => {
+    const result = await refills.distributeWithRefills(desk);
+    req.auditEvent = "crm:" + slug + "-leads-distributed";
+    req.auditDetails = { assigned: result.assigned };
+    res.json(result);
   }));
 }
 

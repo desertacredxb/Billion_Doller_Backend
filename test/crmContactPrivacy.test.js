@@ -127,6 +127,22 @@ test("private CRM phone search matches only the visible suffix", t => {
   assert.ok(searchFilter("+12025550173", undefined, { adminRole: "owner" }).$or.some(item => item.phone));
 });
 
+test("Sri Lanka manager bank and transfer reads mask phones even outside a provider rollout", async () => {
+  const phone = "+12025550173";
+  async function read(role, path) {
+    return new Promise(resolve => {
+      const res = { set() {}, json: resolve };
+      const req = { principal: { id: old, adminRole: role }, originalUrl: path, query: { desk: "sri_lanka" } };
+      protectStaffContacts(async () => ({ ids: new Set(), emails: new Set(), phones: new Set() }), {})(req, res,
+        () => res.json({ rows: [{ phone, note: "Callback " + phone }] }));
+    });
+  }
+  for (const path of ["/api/crm/sri-lanka", "/api/crm/lead-assignments?desk=sri_lanka"]) {
+    assert.deepEqual(await read("manager", path), { rows: [{ phone: "XXXXX50173", note: "Callback XXXXX50173" }] });
+    assert.equal((await read("owner", path)).rows[0].phone, phone);
+  }
+});
+
 test("a pilot can enable privacy for one CRM staff login without changing other desks", () => {
   const { privateContactsEnabled } = require("../services/crmContactPrivacy");
   const pilot = { BDFX_CRM_PRIVATE_CONTACTS: old };

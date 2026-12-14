@@ -19,7 +19,8 @@ const agentOption = a => ({ id: String(a._id), name: a.fullName || a.email });
 
 async function listLeads(query, desk, principal) {
   const page = pageNumber(query.page), limit = 25;
-  const filter = { ...transferableLead, ...deskFilter(desk), ...searchFilter(query.search, undefined, principal) };
+  const privatePhones = privateContactsEnabled(principal) || (desk === SRI_LANKA && principal?.adminRole === "manager");
+  const filter = { ...transferableLead, ...deskFilter(desk), ...searchFilter(query.search, undefined, principal, privatePhones) };
   if (query.agent === "unassigned") filter.assignedTo = null;
   else if (query.agent) filter.assignedTo = asId(query.agent);
   const [leads, total, staff] = await Promise.all([

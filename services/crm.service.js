@@ -2,7 +2,7 @@ const { formerAgents, rememberAgents, invalidateAgents, privateContactsEnabled, 
 const { createHash, randomUUID } = require("node:crypto");
 const mongoose = require("mongoose");
 const { canAssignCrm } = require("./adminPolicy");
-const { SRI_LANKA, countryDesks, countryDeskIds, isCountryDesk, mainDesk, deskOf, deskFilter, canViewDeskReports, canAssignSriLankaLeads } = require("./crmDeskScope");
+const { SRI_LANKA, countryDesks, countryDeskIds, isCountryDesk, mainDesk, deskOf, deskFilter, canViewDeskReports, canAssignSriLankaLeads, canManageSriLankaLeadData } = require("./crmDeskScope");
 const Lead = require("../models/CrmLead");
 const Call = require("../models/CrmCall");
 const AssignmentLock = require("../models/CrmAssignmentLock");
@@ -635,11 +635,10 @@ async function followUpReport(now = new Date()) {
   }) };
 }
 
-function searchFilter(value, fields = ["contactName", "name", "registrationName", "phone", "email", "leadId"], principal) {
+function searchFilter(value, fields = ["contactName", "name", "registrationName", "phone", "email", "leadId"], principal, privateContacts = privateContactsEnabled(principal)) {
   const keyword = clean(value, 80);
   if (!keyword) return {};
   const escaped = keyword.replace(/[.*+?^\u0024{}()|[\]\\]/g, "\\$&");
-  const privateContacts = privateContactsEnabled(principal);
   const matches = fields.flatMap(key => {
     if (key !== "phone" || !privateContacts) return [{ [key]: { $regex: escaped, $options: "i" } }];
     const suffix = phoneSuffixSearch(keyword);
@@ -648,10 +647,12 @@ function searchFilter(value, fields = ["contactName", "name", "registrationName"
   return matches.length ? { $or: matches } : { _id: { $in: [] } };
 }
 
-function leadFilter(principal, query) {
-  const scope = staffScope(principal, query.scope, query.desk);
-  if (canViewTeam(principal, query.scope) && query.agent) scope.assignedTo = asId(query.agent);
-  return { $and: [scope, searchFilter(query.search, undefined, principal)] };
+function leadFilter(principal, query, managedDesk) {
+  if (managedDesk && !canManageSriLankaLeadData(principal, managedDesk)) throw new CrmError(403, "Lead data permission required for this desk.");
+  const scope = managedDesk ? deskFilter(managedDesk) : staffScope(principal, query.scope, query.desk);
+  if ((managedDesk || canViewTeam(principal, query.scope)) && query.agent) scope.assignedTo = asId(query.agent);
+  const privatePhones = privateContactsEnabled(principal) || (!!managedDesk && principal.adminRole === "manager");
+  return { $and: [scope, searchFilter(query.search, undefined, principal, privatePhones)] };
 }
 
 const pipelineStages = ["new", "follow_up", "worked", "qualified", "account_opened", "closed"];
@@ -678,10 +679,10 @@ async function leadBoard(filter) {
   return { lanes: pipelineStages.map(stage => ({ stage, total: counts.get(stage) || 0, rows: result[stage].map(formatLead) })) };
 }
 
-async function listLeads(principal, query) {
+async function listLeads(principal, query, managedDesk) {
   const page = pageNumber(query.page);
   const limit = 50;
-  const filter = leadFilter(principal, query);
+  const filter = leadFilter(principal, query, managedDesk);
   if (query.view === "board" || query.view === "board_list") {
     filter.$and.push({ assignedTo: { $ne: null } });
     if (query.view === "board") return leadBoard(filter);
