@@ -16,12 +16,12 @@ function deskPhone(value, desk) {
   return phone?.isPossible() && (desk === SRI_LANKA || phone.country === country) ? phone.number : null;
 }
 
-async function deskAgents(desk) {
-  const staff = await activeStaff();
-  const held = await Lead.aggregate([
+async function deskAgents(desk, { includeOtherDesks = true } = {}) {
+  const staff = await activeStaff(false, includeOtherDesks ? undefined : desk);
+  const held = includeOtherDesks ? await Lead.aggregate([
     { $match: { crmDesk: { $ne: desk }, assignedTo: { $in: staff.map(agent => agent._id) } } },
     { $group: { _id: "$assignedTo", total: { $sum: 1 } } },
-  ]);
+  ]) : [];
   const oldLeads = new Map(held.map(row => [String(row._id), row.total]));
   return staff.map(agent => ({
     id: String(agent._id), name: agent.fullName || agent.email, inDesk: agent.crmDesk === desk, oldLeads: oldLeads.get(String(agent._id)) ?? 0,
@@ -59,7 +59,7 @@ function newDeskLead(desk, phone, agent, source, at, fields = {}) {
 }
 
 const deskSources = { file: "Excel / CSV", whatsapp: "WhatsApp" };
-async function importDeskLeads(desk, agentId, rows, source = "file") {
+async function importDeskLeads(desk, agentId, rows, source = "file", { moveIndiaLeads = true } = {}) {
   const deskName = countryDesks[desk].name;
   if (!Array.isArray(rows) || rows.length < 1 || rows.length > 1000) throw new CrmError(400, "Upload up to 1,000 " + deskName + " lead rows per request.");
   if (!Object.hasOwn(deskSources, source)) throw new CrmError(400, "Choose a " + deskName + " lead source.");
@@ -100,7 +100,7 @@ async function importDeskLeads(desk, agentId, rows, source = "file") {
   // An untouched, unassigned contact in the supplied list can move without replacing its CRM record.
   // Main-desk assignments, registrations and worked contacts must remain assigned as they are.
   try {
-    const { modifiedCount: moved } = openPhones.length ? await Lead.updateMany({
+    const { modifiedCount: moved } = moveIndiaLeads && openPhones.length ? await Lead.updateMany({
       ...mainDesk, phone: { $in: openPhones }, assignedTo: null, assignmentPending: { $ne: true },
       status: "new", lastOutcome: null, followUpAt: null, clientId: null, registrationUserId: null,
       registeredAt: null, accountOpened: { $ne: true }, "dialRequest.state": { $ne: "pending" },

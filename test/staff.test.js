@@ -100,7 +100,7 @@ test("configured bootstrap managers get separate identities without passwords or
   await run();
   assert.equal(state.row.email, "manager@example.invalid");
   assert.equal(state.row.invitedBy, ownerId);
-  assert.deepEqual(state.row.permissions, PERMISSIONS.filter(permission => !["website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view", "crm_assign", "ib_approval", "crm_lead_data", "crm_data_bank", "crm_staff", "crm_sales_team", "crm_sri_lanka_reports", "crm_sri_lanka_assign"].includes(permission)));
+  assert.deepEqual(state.row.permissions, PERMISSIONS.filter(permission => !["website_analytics", "crm_view", "crm_team", "trading_approval", "portal_approval", "client_balances", "ib_funding_view", "crm_assign", "ib_approval", "crm_lead_data", "crm_data_bank", "crm_staff", "crm_sales_team", "crm_sri_lanka_reports", "crm_sri_lanka_assign", "crm_sri_lanka_lead_data"].includes(permission)));
   assert.equal(state.entries[0].details.permissions.includes("website_analytics"), false);
   assert.equal(state.row.passwordHash, undefined); assert.equal(state.entries.length, 1);
   state.row.enabled = false; await run();
@@ -180,6 +180,32 @@ test("CRM view-only staff can read the team records but cannot change or dial le
     const res = response();
     await viewer.principal(managerRequest(path, { method }), res, () => assert.fail(`viewer could write ${path}`));
     assert.equal(res.code, 403, path);
+  }
+});
+
+test("dual-desk manager lead data grants are evaluated by desk and by operation", async () => {
+  const router = require("../routes/crmRoutes");
+  const routes = [["GET", "/sri-lanka"], ["POST", "/sri-lanka/import"], ["POST", "/sri-lanka/distribute"]];
+  const indiaGrants = ["crm", "crm_data_bank", "crm_lead_data", "crm_assign", "crm_team"];
+  const india = accessFor({ ...manager(), permissions: indiaGrants });
+  const dual = accessFor({ ...manager(), permissions: [...indiaGrants, "crm_sri_lanka_lead_data"] });
+  function routeGuard(method, path) {
+    return router.stack.find(layer => layer.route?.path === path && layer.route.methods[method.toLowerCase()]).route.stack[0].handle;
+  }
+  for (const [method, path] of routes) {
+    const req = managerRequest("/api/crm" + path, { method });
+    const denied = response();
+    await india.principal(req, denied, () => assert.fail("India access granted Sri Lanka lead data"));
+    assert.equal(denied.code, 403);
+    let allowed = false;
+    await dual.principal(req, response(), () => routeGuard(method, path)(req, response(), () => { allowed = true; }));
+    assert.equal(allowed, true, path);
+  }
+  for (const [method, path] of [["GET", "/indonesia"], ["POST", "/indonesia/import"], ["PUT", "/sri-lanka/agents/:id"], ["GET", "/data-banks"]]) {
+    const denied = response();
+    routeGuard(method, path)({ principal: { adminRole: "manager", isAdmin: true, permissions: [...indiaGrants, "crm_sri_lanka_lead_data"] } },
+      denied, () => assert.fail(path));
+    assert.equal(denied.code, 403, path);
   }
 });
 

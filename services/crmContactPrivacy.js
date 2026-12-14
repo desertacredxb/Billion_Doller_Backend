@@ -4,6 +4,7 @@ const User = require("../models/User");
 const Call = require("../models/CrmCall");
 const Staff = require("../models/AdminAccount");
 const Broker = require("../models/Broker.model");
+const { SRI_LANKA } = require("./crmDeskScope");
 
 const PHONE_MASK = "••••••";
 const EMAIL_MASK = "••••@••••";
@@ -149,10 +150,12 @@ function protectStaffContacts(load = responseContacts, env = process.env) {
     const send = res.json.bind(res);
     res.json = function (body) {
       const principal = req.principal;
-      const path = req.originalUrl?.split("?")[0] || "";
+      const path = req.originalUrl?.split("?")[0].replace(/\/+$/, "") || "";
       const staff = principal?.adminRole === "manager";
       const ibPortal = principal?.isAdmin === false && path.startsWith("/api/ib/");
-      const privatePhones = privateContactsEnabled(principal, env);
+      const delegatedSriLanka = staff && (path === "/api/crm/sri-lanka" ||
+        (path === "/api/crm/lead-assignments" && req.query?.desk === SRI_LANKA));
+      const privatePhones = privateContactsEnabled(principal, env) || delegatedSriLanka;
       const overview = path === "/api/crm/overview";
       if ((!staff && !ibPortal) || !body || path === "/api/auth/admin/session" || (overview && !privatePhones)) return send(body);
       // Only echo a manually supplied dial-pad number after the dialer authorizes it.

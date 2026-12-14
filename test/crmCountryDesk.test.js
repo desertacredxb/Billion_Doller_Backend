@@ -183,6 +183,37 @@ test("Indonesia data bank accepts local and international Indonesian numbers wit
     rejected: [{ row: 4, reason: "Enter a valid Indonesia phone number in local or international format." }] });
 });
 
+test("delegated Sri Lanka bank import retains records in other desks", async t => {
+  t.mock.method(Lead.collection, "createIndex", async () => "crm-test-index");
+  t.mock.method(Lead, "updateMany", async () => assert.fail("Delegated import should not move leads between desks"));
+  t.mock.method(Lead, "bulkWrite", async ([{ updateOne }]) => {
+    assert.deepEqual(updateOne.filter, { phone: "+94771234567" });
+    assert.equal(updateOne.update.$setOnInsert.crmDesk, SRI_LANKA);
+    assert.equal(updateOne.update.$setOnInsert.assignedTo, null);
+    assert.equal(updateOne.update.$set, undefined);
+    return { upsertedCount: 0 };
+  });
+  t.mock.method(Lead, "countDocuments", async () => 1);
+  const result = await importDeskLeads(SRI_LANKA, null, [{ phone: "0771234567" }], "file", { moveIndiaLeads: false });
+  assert.deepEqual(result, { imported: 0, moved: 0, assigned: 0, otherDesk: 1, duplicates: 1, rejected: [] });
+});
+
+test("the delegated Data Bank read is limited to Sri Lanka and searches only the visible phone suffix", async t => {
+  const { listLeads } = require("../services/crm.service");
+  const principal = { ...manager, permissions: ["crm", "crm_data_bank", "crm_sri_lanka_lead_data"] };
+  const lookups = t.mock.method(Lead, "find", filter => {
+    assert.deepEqual(filter.$and[0], { crmDesk: SRI_LANKA });
+    assert.ok(filter.$and[1].$or.some(match => match.phone?.$regex?.endsWith("$")));
+    const query = { sort: () => query, skip: () => query, limit: () => query, lean: async () => [] };
+    return query;
+  });
+  t.mock.method(Lead, "countDocuments", async filter => { assert.equal(filter.$and[0].crmDesk, SRI_LANKA); return 0; });
+  await listLeads(principal, { search: "XXXXX34567", desk: INDONESIA }, SRI_LANKA);
+  await assert.rejects(listLeads(principal, {}, INDONESIA), { status: 403 });
+  await assert.rejects(listLeads(manager, {}, SRI_LANKA), { status: 403 });
+  assert.equal(lookups.mock.callCount(), 1);
+});
+
 test("an Atlas storage limit explains why the country import stopped", async t => {
   t.mock.method(console, "warn", () => {});
   t.mock.method(Lead, "updateMany", async () => {
