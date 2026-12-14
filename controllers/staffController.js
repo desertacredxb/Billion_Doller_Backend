@@ -104,6 +104,25 @@ function createController({ admins = AdminAccount, now = () => new Date() } = {}
         const existing = await admins.findOne(target).lean();
         if (!existing || existing.role !== "manager" || !existing.invitedBy) return res.status(404).json({ message: "Manager not found." });
         if (ownerEmails().includes(normalizeEmail(existing.email)) || String(existing._id) === req.principal.id) return res.status(400).json({ message: "Owner access cannot be changed from the manager list." });
+        if (Object.hasOwn(req.body || {}, "monthlyFtdTarget")) {
+          if (delegated) return res.sendStatus(403);
+          const { monthlyFtdTarget, previousTarget } = req.body;
+          if (Object.keys(req.body).length !== 2 || !Number.isSafeInteger(previousTarget) ||
+              !Number.isSafeInteger(monthlyFtdTarget) || monthlyFtdTarget < 1 || !Number.isSafeInteger(monthlyFtdTarget * 31)) {
+            return res.status(400).json({ message: "Enter a positive whole-number FTD target." });
+          }
+          const changed = await admins.findOneAndUpdate({
+            ...target, archivedAt: null, permissions: { $all: ["crm"], $nin: ["crm_staff"] },
+            "crmTargets.sales.metric": "ftd", "crmTargets.sales.monthlyTarget": previousTarget,
+          }, { $set: { "crmTargets.sales.monthlyTarget": monthlyFtdTarget } }, { new: true, runValidators: true });
+          if (!changed) return res.status(409).json({ message: "Refresh the staff list and check the current target." });
+          clearCallingReports();
+          clearSalesReports();
+          req.auditEvent = "staff.updated";
+          req.auditTargetId = String(changed._id);
+          req.auditDetails = { changedFields: ["crmTargets.sales.monthlyTarget"], previousTarget, monthlyFtdTarget };
+          return res.json({ message: "Monthly FTD target saved." });
+        }
         if (Object.hasOwn(req.body || {}, "archived")) {
           const archive = req.body.archived;
           if (delegated) return res.sendStatus(403);
