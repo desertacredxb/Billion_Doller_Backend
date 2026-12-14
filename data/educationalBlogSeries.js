@@ -153,5 +153,20 @@ const posts = [
 <p>Finish by opening a chart from one row and matching its displayed symbol to your written note. If they differ, correct the note or the selection before saving a screenshot. A useful practice record is short enough to repeat on another day and precise enough to identify the same instrument. More introductory material is available in <a href="/education">BDFX Education</a>.</p>
 <p><a href="https://www.metatrader5.com/en/terminal/help/trading/market_watch">MetaQuotes guide to Market Watch</a></p>`,
   },
+  {
+    slug: "read-a-finished-candle-in-mt5",
+    title: "Read a finished candle with the MT5 Data Window",
+    category: "MetaTrader 5",
+    tags: ["Data Window","candlesticks","demo account"],
+    shortDescription: "Use a demo chart to identify a candle by time, read its four prices and check how much of its range lies outside the body.",
+    content: `<p>Two people looking at the same chart can write down different prices for the same candle. One might read the closing price while the other reads the price at the tip of the upper wick. You can settle the question on an MT5 desktop demo chart with the Data Window and a short note.</p>
+<h2>Identify one finished candle</h2>
+<p>Open a chart for a demo symbol from Market Watch. Choose candlesticks in the Charts menu and select the five-minute timeframe (M5). Pick a candle with several newer candles to its right so that the interval you are studying has finished. Write down the exact symbol and timeframe.</p>
+<p>Open the Data Window and move the pointer over your chosen candle. Copy the displayed date and time, then the Open, High, Low and Close values. Move one candle to the right and back again. The timestamp should return to the one in your note. This gives you a way to find the same observation even if someone else uses different chart colours.</p>
+<h2>Measure the body and the full range</h2>
+<p>Suppose a practice candle opens at 1.08400, reaches a high of 1.08480 and a low of 1.08370, then closes at 1.08420. Its full range is 0.00110, calculated as high minus low. Its body spans 0.00020, the distance between open and close. The remaining 0.00090 lies in the two wicks combined. All three measurements use the same price units as the chart.</p>
+<p>Repeat the calculation with the values you copied. Your note can say how far apart the extremes were and where the interval opened and closed. To answer which extreme came first, you would need more detail than these four values provide. For another exercise, see <a href="/education">BDFX Education</a>.</p>
+<p><a href="https://www.metatrader5.com/en/terminal/help/charts_analysis/charts">MetaQuotes guide to viewing precise values on a chart</a></p>`,
+  },
 ];
 module.exports = posts.map(post => ({ ...post, author: "Billion Dollar FX", coverImage: "https://www.billiondollarfx.com/social-card.png", coverAlt: `Billion Dollar FX learning guide: ${post.title}`, faqs: [], allowComments: false }));
