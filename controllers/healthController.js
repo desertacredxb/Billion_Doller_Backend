@@ -5,4 +5,8 @@ function createHealth({ connection, now = () => new Date() }) {
     res.status(ready ? 200 : 503).json({ status: ready ? "ok" : "unavailable", database: ready ? "connected" : "unavailable", checkedAt: now() });
   };
 }
-module.exports = { createHealth };
+function liveness(_req, res) {
+  res.set("Cache-Control", "no-store");
+  res.status(200).json({ status: "ok" });
+}
+module.exports = { createHealth, liveness };

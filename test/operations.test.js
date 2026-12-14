@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const { createController, dubaiDateRange } = require("../controllers/operationsController");
 const { createAudit } = require("../middleware/adminAudit");
-const { createHealth } = require("../controllers/healthController");
+const { createHealth, liveness } = require("../controllers/healthController");
 const response = () => ({ code: 200, status(value) { this.code = value; return this; }, set() { return this; }, json(data) { this.data = data; return this; } });
 
 test("business dates use complete Dubai days and reject invalid or excessive ranges", () => {
@@ -54,6 +54,10 @@ test("health checks report database availability without connection strings or a
     assert.equal(res.code, state ? 200 : 503);
     assert.equal(JSON.stringify(res.data).includes("private-db-host"), false);
   }
+  const live = response();
+  liveness({}, live);
+  assert.equal(live.code, 200);
+  assert.deepEqual(live.data, { status: "ok" });
 });
 
 test("business report details enforce category permissions and use the same Dubai dates as the count", async () => {
