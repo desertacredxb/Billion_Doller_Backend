@@ -200,7 +200,7 @@ router.post("/session/activity", run(async (req, res) => {
   if (!Number.isInteger(idle) || idle < 0 || idle >= 1800) return res.sendStatus(400);
   const session = issueCrmSession(req.principal.id, req.principal.email, req.user.version, req.user.iat, Math.floor(Date.now() / 1000) - idle);
   if (req.principal.adminRole === "manager" && req.principal.permissions.includes("crm")) {
-    await require("../services/crmAttendance.service").extendExpiry(req.principal.id, req.user.version, new Date(session.expiresAt * 1000));
+    require("../services/crmAttendance.service").recordExpiry(req.principal.id, req.user.version, new Date(session.expiresAt * 1000));
   }
   res.set("Cache-Control", "no-store").json(session);
 }));

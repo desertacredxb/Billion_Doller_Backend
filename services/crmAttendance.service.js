@@ -1,18 +1,60 @@
 const mongoose = require("mongoose");
 const Staff = require("../models/AdminAccount");
 const Shift = require("../models/CrmShift");
+const { isDatabaseUnavailable } = require("../config/db");
+
+const pendingExpiries = new Map();
+const attendanceWriteTimeout = 8_000;
 
 async function checkIn(agent, version, start, end) {
   const _id = String(agent) + ":" + version;
   // The expiry is an upper bound even if the browser disappears without signing out.
   try {
-    await Shift.updateOne({ _id }, { $setOnInsert: { agent, version, start, end, reason: "expiry" } }, { upsert: true });
+    await Shift.updateOne({ _id }, { $setOnInsert: { agent, version, start, end, reason: "expiry" } },
+      { upsert: true, signal: AbortSignal.timeout(attendanceWriteTimeout) });
   } catch (err) { if (err.code !== 11000) throw err; }
-  await Shift.updateMany({ agent, version: { $lt: version }, end: { $gt: start } }, { $set: { end: start, reason: "new_login" } });
+  await Shift.updateMany({ agent, version: { $lt: version }, end: { $gt: start } },
+    { $set: { end: start, reason: "new_login" } }, { signal: AbortSignal.timeout(attendanceWriteTimeout) });
 }
 
-async function extendExpiry(agent, version, end) {
-  await Shift.updateOne({ _id: String(agent) + ":" + version, reason: "expiry" }, { $max: { end } });
+function recordExpiry(agent, version, end) {
+  const _id = String(agent) + ":" + version;
+  const pending = pendingExpiries.get(_id);
+  if (pending) {
+    if (end > pending.end) pending.end = end;
+    return;
+  }
+
+  const entry = { end, delay: 5000 };
+  pendingExpiries.set(_id, entry);
+  void flush();
+
+  async function flush() {
+    const target = entry.end;
+    if (+target <= Date.now()) {
+      pendingExpiries.delete(_id);
+      return;
+    }
+    const signal = AbortSignal.timeout(attendanceWriteTimeout);
+    try {
+      // Renew the existing shift only. A sign-out or revocation can close it while this write is queued.
+      await Shift.updateOne({ _id, reason: "expiry" }, { $max: { end: target } },
+        { signal });
+      if (entry.end > target) {
+        entry.delay = 5000;
+        void flush();
+        return;
+      }
+    } catch (error) {
+      if ((error === signal.reason || isDatabaseUnavailable(error)) && Date.now() + entry.delay < +entry.end) {
+        setTimeout(flush, entry.delay).unref();
+        entry.delay = Math.min(entry.delay * 2, 30_000);
+        return;
+      }
+      console.warn("CRM attendance renewal could not be recorded.");
+    }
+    pendingExpiries.delete(_id);
+  }
 }
 
 async function checkOut(id, token, now = new Date()) {
@@ -50,4 +92,4 @@ async function report(ids, range, now = new Date()) {
   const shifts = await Shift.find({ agent: { $in: ids }, start: { $lt: range.end }, end: { $gt: range.start } }).sort({ start: 1 }).lean();
   return summarize(shifts, range.start, range.end, now);
 }
-module.exports = { checkIn, extendExpiry, checkOut, report, summarize };
+module.exports = { checkIn, recordExpiry, checkOut, report, summarize };

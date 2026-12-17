@@ -65,13 +65,17 @@ function createController({ admins = AdminAccount, send = sendEmail, randomCode 
       const loginAt = Math.floor(Date.now() / 1000);
       const crmSession = crmAccess ? issueCrmSession(consumed._id, consumed.email, consumed.authVersion, loginAt) : undefined;
       const session = issueAdminSession(consumed._id, consumed.email, consumed.authVersion, loginAt, loginAt, crmAccess);
-      if (role === "manager" && consumed.permissions?.includes("crm")) {
-        await require("../services/crmAttendance.service").checkIn(consumed._id, consumed.authVersion, new Date(loginAt * 1000), new Date(crmSession.expiresAt * 1000));
-      }
       res.set("Cache-Control", "no-store");
       req.principal = { id: String(consumed._id), email: consumed.email, isAdmin: true, adminRole: role };
       req.auditEvent = admin.resetPassword ? "admin.password_setup_or_recovery" : "admin.sign_in";
       res.json({ ...session, crmSession, user: { email: consumed.email, fullName: consumed.fullName || (role === "owner" ? "BDFX Owner" : "BDFX Manager"), role, permissions: role === "owner" ? PERMISSIONS : consumed.permissions || [] } });
+      if (role === "manager" && consumed.permissions?.includes("crm")) {
+        try {
+          await require("../services/crmAttendance.service").checkIn(consumed._id, consumed.authVersion, new Date(loginAt * 1000), new Date(crmSession.expiresAt * 1000));
+        } catch {
+          console.warn("CRM attendance check-in could not be recorded during sign-in.");
+        }
+      }
     } catch (error) { next(error); }
   }
   async function renewSession(req, res, next) {
@@ -90,7 +94,7 @@ function createController({ admins = AdminAccount, send = sendEmail, randomCode 
       const session = issueAdminSession(id, email, version, iat, activityAt, crmAccess);
       const crmSession = crmAccess ? issueCrmSession(id, email, version, iat, activityAt) : undefined;
       if (adminRole === "manager" && permissions.includes("crm")) {
-        await require("../services/crmAttendance.service").extendExpiry(id, version, new Date(crmSession.expiresAt * 1000));
+        require("../services/crmAttendance.service").recordExpiry(id, version, new Date(crmSession.expiresAt * 1000));
       }
       req.auditEvent = "admin.session_renewed";
       res.set("Cache-Control", "no-store").json({ ...session, crmSession });

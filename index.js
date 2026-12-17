@@ -106,9 +106,11 @@ const startServer = async () => {
     if (res.headersSent) return next(error);
     console.error("Request failed:", error.name || "Error");
     const disconnected = error.name === "MongooseError" && mongoose.connection.readyState !== 1;
-    if (req.originalUrl.startsWith("/api/auth/admin/") && (disconnected || isDatabaseUnavailable(error))) {
+    const adminAuth = req.originalUrl.startsWith("/api/auth/admin/");
+    const crmRequest = req.originalUrl.startsWith("/api/crm/");
+    if ((adminAuth || crmRequest) && (disconnected || isDatabaseUnavailable(error) || error.name === "TimeoutError")) {
       return res.status(503).set("Retry-After", "5").set("Cache-Control", "no-store")
-        .json({ message: "BDFX sign-in is temporarily unavailable. Please try again shortly." });
+        .json({ message: adminAuth ? "BDFX sign-in is temporarily unavailable. Please try again shortly." : "CRM is reconnecting. Please try again shortly." });
     }
     const status = error.type === "entity.too.large" ? 413 : error.type === "entity.parse.failed" ? 400 : 500;
     res.status(status).json({ message: status === 413 ? "This request is too large." : status === 400 ? "Enter valid request details." : "Unable to complete this request. Please try again shortly." });
