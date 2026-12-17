@@ -181,6 +181,8 @@ test("CRM dial pad claims a new or distributable number and reserves the call in
   t.mock.method(indiaVoice, "requestCall", () => assert.fail("browser dialing must not send a callback"));
   t.mock.method(Lead.collection, "createIndex", async () => {});
   let record = null, protectedUsers = [], newLeads = 0;
+  const diagnostics = [];
+  t.mock.method(console, "info", (label, payload) => diagnostics.push({ label, payload: JSON.parse(payload) }));
   t.mock.method(User, "find", filter => {
     assert.ok(filter.phone.$in.some(pattern => pattern.test(phone)));
     return query(protectedUsers);
@@ -194,7 +196,9 @@ test("CRM dial pad claims a new or distributable number and reserves the call in
         String(filter["dialRequest.agent"]) === String(record.dialRequest.agent) &&
         filter["dialRequest.state"] === record.dialRequest.state) {
       record.dialRequest.state = update.$set["dialRequest.state"];
+      return { modifiedCount: 1 };
     }
+    return { modifiedCount: 0 };
   });
   t.mock.method(Lead, "findOneAndUpdate", (filter, update, options) => {
     assert.equal(filter.phone, phone);
@@ -251,10 +255,15 @@ test("CRM dial pad claims a new or distributable number and reserves the call in
   assert.equal(record.assignedTo, id);
   await assert.rejects(enter(id, phone), { status: 409 });
   const second = "248adc6a-57d4-4c08-9b92-f17824860fc2";
-  await endBrowserDial({ id: other }, phone, key);
+  const disposition = { kind: "sip_reject", sip: 480, q850: 38, rawHeader: phone };
+  await endBrowserDial({ id: other }, phone, key, disposition);
   assert.equal(record.dialRequest.state, "pending");
-  await endBrowserDial({ id }, phone, key);
+  assert.equal(diagnostics.length, 0);
+  await endBrowserDial({ id }, phone, key, disposition);
   assert.equal(record.dialRequest.state, "completed");
+  await endBrowserDial({ id }, phone, key, disposition);
+  assert.deepEqual(diagnostics, [{ label: "BDFX 9ance browser call ended",
+    payload: { kind: "sip_reject", sip: 480, q850: 38, sipAnswered: false, registrationLost: false } }]);
   await assert.rejects(enter(id, phone), { status: 409 });
   assert.deepEqual(await enter(id, phone, second), { phone });
   await endBrowserDial({ id }, phone, key);

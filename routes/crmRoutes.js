@@ -340,7 +340,7 @@ router.post("/browser-dial/attempt", run(async (req, res) => {
 }));
 router.post("/browser-dial/end", run(async (req, res) => {
   if (privateContactsEnabled(req.principal)) throw new crm.CrmError(403, "Call from an assigned CRM record.");
-  await dialer.endBrowserDial(req.principal, req.body?.phone, req.body?.requestId);
+  await dialer.endBrowserDial(req.principal, req.body?.phone, req.body?.requestId, req.body?.disposition);
   res.sendStatus(204);
 }));
 router.post("/leads/:id/dial", run(async (req, res) => {
