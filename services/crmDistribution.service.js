@@ -3,6 +3,7 @@ const Lead = require("../models/CrmLead");
 const Distribution = require("../models/CrmDistribution");
 const { asId, assertRequestId, CrmError, unassignedFilter, activeStaff, lockSriLankaRecipients } = require("./crm.service");
 const { SRI_LANKA, deskFilter, deskOf, canAssignSriLankaLeads } = require("./crmDeskScope");
+const { sourceSnapshots, summaryQueryOptions, invalidateLeadSnapshots } = require("./crmLeadSnapshots");
 
 const limits = Object.freeze({ perAgent: 1000, total: 20_000 });
 const available = desk => ({ ...unassignedFilter, ...deskFilter(desk), lastOutcome: null });
@@ -14,12 +15,12 @@ function distributionDesk(principal, desk) {
   throw new CrmError(403, "Lead distribution permission required for this desk.");
 }
 
-async function sources(desk) {
-  return Lead.aggregate([
+function sources(desk) {
+  return sourceSnapshots.read(desk, () => Lead.aggregate([
     { $match: available(desk) },
     { $group: { _id: { $ifNull: ["$source", ""] }, count: { $sum: 1 } } },
     { $sort: { _id: 1 } },
-  ]);
+  ], summaryQueryOptions));
 }
 
 function validate(input) {
@@ -48,7 +49,7 @@ async function assign(principal, input) {
     return { assigned: record.assigned, counts: record.counts };
   };
   try {
-    return await mongoose.connection.transaction(async session => {
+    const distribution = await mongoose.connection.transaction(async session => {
       const prior = await Distribution.findById(requestId).session(session).lean();
       if (prior) return result(prior);
       if (desk === SRI_LANKA) await lockSriLankaRecipients(agents.map(asId), session);
@@ -76,6 +77,8 @@ async function assign(principal, input) {
       await Distribution.create([record], { session });
       return result(record);
     });
+    if (distribution.assigned) invalidateLeadSnapshots(desk);
+    return distribution;
   } catch (error) {
     if (error.code !== 11000) throw error;
     const prior = await Distribution.findById(requestId).lean();

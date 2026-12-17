@@ -7,6 +7,26 @@ const AdminAccount = require("../models/AdminAccount");
 
 const { normalizeEmail, ownerEmails: adminEmails, roleFor, permissionForRequest, PERMISSIONS } = require("../services/adminPolicy");
 
+const sessionLookups = new Set([
+  "GET /api/auth/admin/session",
+  "POST /api/auth/admin/session/activity",
+  "POST /api/crm/session/activity",
+]);
+const primarySwitchErrors = new Set(["MongoServerSelectionError", "MongooseServerSelectionError", "MongoNetworkError", "MongoNetworkTimeoutError"]);
+// Two bounded lookups fit inside the browser's 15-second session check.
+const sessionLookupTimeout = 6000;
+
+async function currentAdmin(admins, filter, req, res) {
+  const path = String(req.originalUrl || "").split("?")[0].replace(/\/+$/, "");
+  if (!sessionLookups.has(req.method + " " + path)) return admins.findOne(filter);
+  try {
+    return await admins.findOne(filter, null, { timeoutMS: sessionLookupTimeout });
+  } catch (error) {
+    if (res.destroyed || (!primarySwitchErrors.has(error?.name) && !primarySwitchErrors.has(error?.cause?.name))) throw error;
+    return admins.findOne(filter, null, { timeoutMS: sessionLookupTimeout });
+  }
+}
+
 function createAccessControl({ users = User, accounts = Account, tickets = Ticket, deals = Deal, admins = AdminAccount } = {}) {
   const deny = (res, code = 403) => res.status(code).json({ message: code === 401 ? "Please sign in again." : "You do not have permission to access this resource." });
 
@@ -17,7 +37,7 @@ function createAccessControl({ users = User, accounts = Account, tickets = Ticke
       if (!token) return deny(res, 401);
       if (token.kind === "admin") {
         if (token.iss !== "bdfx-auth" || !["bdfx-admin", crmAudience].includes(token.aud)) return deny(res, 401);
-        const admin = await admins.findOne({ _id: token.sub, email: normalizeEmail(token.email), authVersion: token.version });
+        const admin = await currentAdmin(admins, { _id: token.sub, email: normalizeEmail(token.email), authVersion: token.version }, req, res);
         const role = roleFor(admin);
         if (!role) return deny(res, 401);
         const permissions = role === "owner" ? PERMISSIONS : (admin.permissions || []).filter(value => PERMISSIONS.includes(value));
