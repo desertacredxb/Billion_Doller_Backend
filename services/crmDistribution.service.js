@@ -6,7 +6,7 @@ const { SRI_LANKA, deskFilter, deskOf, canAssignSriLankaLeads } = require("./crm
 
 const limits = Object.freeze({ perAgent: 1000, total: 20_000 });
 const available = desk => ({ ...unassignedFilter, ...deskFilter(desk), lastOutcome: null });
-const distributionStaff = desk => activeStaff(!desk, desk);
+const distributionStaff = (desk = null) => activeStaff(false, desk);
 
 function distributionDesk(principal, desk) {
   if (principal.adminRole === "owner" || desk === undefined) return deskOf(principal, desk);
@@ -54,8 +54,7 @@ async function assign(principal, input) {
       if (desk === SRI_LANKA) await lockSriLankaRecipients(agents.map(asId), session);
       else {
         const eligible = new Set((await distributionStaff(desk).session(session)).map(agent => String(agent._id)));
-        if (agents.some(id => !eligible.has(id))) throw new CrmError(409, desk ? "Refresh the team and select active agents in this desk." :
-          "Refresh the team and select active agents with mapped dialers.");
+        if (agents.some(id => !eligible.has(id))) throw new CrmError(409, "Refresh the team and select active agents in this desk.");
       }
       const filter = { ...available(desk), ...(source && { source }) };
       // Use reserved stock first, then ordinary unassigned stock. Never take another agent's lead.

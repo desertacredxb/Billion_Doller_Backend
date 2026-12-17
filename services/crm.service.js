@@ -803,8 +803,8 @@ async function transferLead(principal, leadId, body, now = new Date(), session =
   if (String(previous) === String(agent)) throw new CrmError(400, "Choose a different agent.");
   if (desk) await lockSriLankaRecipients([agent], session);
   else {
-    const eligible = await activeStaff(true);
-    if (!eligible.some(staff => String(staff._id) === String(agent))) throw new CrmError(400, "Choose an active agent with a mapped dialer.");
+    const eligible = await activeStaff(false, null);
+    if (!eligible.some(staff => String(staff._id) === String(agent))) throw new CrmError(400, "Choose an active agent in this desk.");
   }
   const former = formerAgents([previous], agent);
   const available = { ...deskFilter(desk), _id: id, ...transferableLead };
