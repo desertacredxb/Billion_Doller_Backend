@@ -131,3 +131,40 @@ test("one saved outcome allocates one fresh lead, retries reuse it and an empty 
   assert.deepEqual(await allocate("outcome:other", a, session), { state: "pending" });
   assert.equal(event.refillState, "pending");
 });
+
+test("a temporary count failure after commit does not turn a saved outcome into a failed save", async t => {
+  const mongoose = require("mongoose");
+  const Call = require("../models/CrmCall");
+  const { saveOutcome } = require("../services/crmOutcomeRefill.service");
+  const session = {};
+  let committed = false;
+  t.mock.method(mongoose.connection, "transaction", async work => {
+    const result = await work(session);
+    committed = true;
+    return result;
+  });
+  t.mock.method(Call.collection, "createIndex", async () => {});
+  t.mock.method(Lead, "findOne", (_filter, _projection, opts) => {
+    assert.equal(opts.session, session);
+    return query({ assignedTo: a });
+  });
+  t.mock.method(Call, "findOneAndUpdate", (_filter, update, opts) => {
+    assert.equal(opts.session, session);
+    return query(update.$setOnInsert);
+  });
+  t.mock.method(Lead, "updateOne", async (_filter, update, opts) => {
+    assert.equal(opts.session, session);
+    assert.equal(update.$set.status, "worked");
+    return { matchedCount: 1 };
+  });
+  t.mock.method(Call, "findOne", () => query(null));
+  t.mock.method(Lead, "aggregate", async () => {
+    assert.equal(committed, true);
+    throw Object.assign(new Error("Temporary database error"), { name: "MongoServerSelectionError" });
+  });
+  t.mock.method(console, "warn", () => {});
+  const result = await saveOutcome({ id: a, adminRole: "manager", permissions: ["crm"] }, b, {
+    outcome: "no_answer", requestId: "e2c338e9-b9bc-4d2e-b083-0f24fde66a54",
+  });
+  assert.deepEqual(result, { saved: true, status: "worked", refreshQueue: true, replacement: { state: "none" } });
+});

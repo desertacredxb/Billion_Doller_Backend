@@ -6,7 +6,7 @@ mongoose.set("bufferCommands", false); // 🚀 prevents 10s buffering
 
 const connectionErrors = new Set([
   "MongooseServerSelectionError", "MongoServerSelectionError", "MongoNetworkError",
-  "MongoNetworkTimeoutError", "MongoNotConnectedError", "MongoTopologyClosedError", "MongoWaitQueueTimeoutError",
+  "MongoNetworkTimeoutError", "MongoNotConnectedError", "MongoTopologyClosedError", "MongoWaitQueueTimeoutError", "MongoOperationTimeoutError",
 ]);
 const primaryUnavailable = new Set(["NotWritablePrimary", "PrimarySteppedDown", "ShutdownInProgress", "WriteConcernFailed", "WriteConcernTimeout"]);
 
@@ -31,7 +31,21 @@ async function retryDatabaseStartup(startup, { wait = sleep, logger = console } 
 }
 
 async function connectDB() {
-  await mongoose.connect(`${process.env.MONGO_URI}/${process.env.DB}`, { serverSelectionTimeoutMS: 5000 });
+  // Reuse the driver after a startup preflight fails. It can find the new primary
+  // while keeping existing model and session handles tied to the same client.
+  const db = mongoose.connection.db;
+  if (db) {
+    const signal = AbortSignal.timeout(8000);
+    try { await db.command({ ping: 1 }, { readPreference: "primary", signal }); }
+    catch (error) {
+      if (signal.aborted && error === signal.reason) {
+        throw new mongoose.mongo.MongoNetworkTimeoutError("MongoDB readiness check timed out");
+      }
+      throw error;
+    }
+  } else {
+    await mongoose.connect(`${process.env.MONGO_URI}/${process.env.DB}`, { serverSelectionTimeoutMS: 5000 });
+  }
   console.log("✅ MongoDB Connected");
 }
 
