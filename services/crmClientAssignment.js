@@ -17,7 +17,7 @@ function associated(lead) {
 
 const agentOption = a => ({ id: String(a._id), name: a.fullName || a.email });
 
-async function listLeads(query, desk, principal) {
+async function listLeads(query, desk = null, principal) {
   const page = pageNumber(query.page), limit = 25;
   const privatePhones = privateContactsEnabled(principal) || (desk === SRI_LANKA && principal?.adminRole === "manager");
   const filter = { ...transferableLead, ...deskFilter(desk), ...searchFilter(query.search, undefined, principal, privatePhones) };
@@ -26,7 +26,7 @@ async function listLeads(query, desk, principal) {
   const [leads, total, staff] = await Promise.all([
     Lead.find(filter).select("leadId contactName registrationName name phone assignedTo")
       .sort({ _id: -1 }).skip((page - 1) * limit).limit(limit).lean(),
-    Lead.countDocuments(filter), activeStaff(!desk, desk),
+    Lead.countDocuments(filter), activeStaff(false, desk),
   ]);
   return { rows: leads.map(l => ({ id: String(l._id), leadId: l.leadId, name: l.contactName || l.registrationName || l.name,
     phone: l.phone, assignedTo: idOf(l.assignedTo) })), total, page, limit, agents: staff.map(agentOption), ...(desk && { desk }) };

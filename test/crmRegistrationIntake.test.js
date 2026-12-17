@@ -284,13 +284,17 @@ test("standalone reminders require an open assigned lead and do not record a cal
   await assert.rejects(setReminder({ id: agent }, leadId, body, future), { status: 400 });
 });
 
-test("lead transfer requires owner or delegated assignment access, the current assignee and a mapped destination", async t => {
-  const { transferLead } = require("../services/crm.service");
+test("lead transfer requires assignment access and an active desk agent, including a recipient awaiting dialer setup", async t => {
+  const { staffFilter, transferLead } = require("../services/crm.service");
+  const { mainDesk } = require("../services/crmDeskScope");
   const body = { previous: person, agent };
   t.mock.method(Staff, "updateMany", async filter => assert.deepEqual(filter._id.$in, [person]));
   await assert.rejects(transferLead({ id: person }, leadId, body), { status: 403 });
   const q = { select: () => q, sort: () => q, lean: async () => [{ _id: agent }] };
-  t.mock.method(Staff, "find", () => q);
+  t.mock.method(Staff, "find", filter => {
+    assert.deepEqual(filter, { ...staffFilter, ...mainDesk });
+    return q;
+  });
   const write = t.mock.method(Lead, "updateOne", async () => ({ matchedCount: 1 }));
   assert.deepEqual(await transferLead({ adminRole: "owner" }, leadId, body, at), { assignedTo: agent, assignmentPending: false });
   assert.deepEqual(await transferLead({ adminRole: "manager", permissions: ["crm_assign"] }, leadId, body, at), { assignedTo: agent, assignmentPending: false });

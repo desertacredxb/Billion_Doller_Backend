@@ -72,10 +72,15 @@ test("delegated assignment grants only the directory and assignment endpoints", 
   assert.equal(canAssignCrm({ adminRole: "owner" }), true);
 });
 
-test("the assignment directory returns an eligible filtered list and only handover fields", async t => {
+test("the assignment directory includes active agents awaiting dialer setup and returns only handover fields", async t => {
   const { listLeads } = require("../services/crmClientAssignment");
+  const { staffFilter } = require("../services/crm.service");
+  const { mainDesk } = require("../services/crmDeskScope");
   const sample = { _id: id, leadId: "TEST-LEAD", contactName: "Test lead", phone: "+10000000000", assignedTo: null, lastNote: "private" };
-  t.mock.method(Staff, "find", () => query([{ _id: staffId, fullName: "Agent", crmIndiaVoiceSipUser: "omit" }]));
+  t.mock.method(Staff, "find", filter => {
+    assert.deepEqual(filter, { ...staffFilter, ...mainDesk });
+    return query([{ _id: staffId, fullName: "Agent", crmIndiaVoiceSipUser: "omit" }]);
+  });
   let filter;
   t.mock.method(Lead, "find", f => {
     filter = f;

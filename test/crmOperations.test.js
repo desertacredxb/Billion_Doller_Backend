@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { credit, monthlyTotals } = require("../services/crmCallPay.service");
 const { summarize } = require("../services/crmAttendance.service");
-const { assign, limits, validate } = require("../services/crmDistribution.service");
+const { assign, distributionStaff, limits, validate } = require("../services/crmDistribution.service");
 const { mainDesk } = require("../services/crmDeskScope");
 
 test("team reporting includes unmapped callers and separates attempts, answered calls and unique pickups", async t => {
@@ -100,7 +100,7 @@ test("distribution rejects duplicate seats and invalid totals before reserving s
   assert.throws(() => validate({ ...body, quantity: limits.perAgent + 1 }), { status: 400 });
 });
 
-test("a 9,000-lead distribution splits stock evenly and can retry once committed", async t => {
+test("bulk assignment lists active agents before dialer setup, splits 9,000 leads evenly and supports retries", async t => {
   const mongoose = require("mongoose");
   const Staff = require("../models/AdminAccount");
   const Lead = require("../models/CrmLead");
@@ -120,7 +120,11 @@ test("a 9,000-lead distribution splits stock evenly and can retry once committed
     lean() { return this; }, then(resolve) { return Promise.resolve(value).then(resolve); },
   });
   t.mock.method(mongoose.connection, "transaction", run => run(session));
-  t.mock.method(Staff, "find", () => query(agents.map(_id => ({ _id }))));
+  const { staffFilter } = require("../services/crm.service");
+  t.mock.method(Staff, "find", filter => {
+    assert.deepEqual(filter, { ...staffFilter, ...mainDesk });
+    return query(agents.map(_id => ({ _id })));
+  });
   t.mock.method(Distribution, "findById", key => { assert.equal(key, input.requestId); return query(recorded); });
   t.mock.method(Lead, "find", filter => {
     assert.equal(filter.source, input.source);
@@ -144,6 +148,7 @@ test("a 9,000-lead distribution splits stock evenly and can retry once committed
     recorded = record;
   });
   assert.throws(() => validate({ ...input, quantity: 9001 }), { status: 400 });
+  assert.deepEqual((await distributionStaff()).map(agent => agent._id), agents);
   const expected = { assigned: 9000, counts: Array(9).fill(1000) };
   assert.deepEqual(await assign(manager, input), expected);
   assert.deepEqual(await assign(manager, input), expected);
