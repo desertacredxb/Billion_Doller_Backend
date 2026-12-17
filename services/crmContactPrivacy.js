@@ -63,7 +63,7 @@ async function restrictedContacts(principal) {
   const historicalIds = await historicalLeadIds(id);
   const aliases = [principal.fullName, principal.email].map(emailKey).filter(Boolean);
   const leads = await Lead.find({ assignedTo: { $nin: [null, id] }, $or: [
-    { crmFormerAgents: id }, { originalAgent: { $in: aliases } }, { _id: { $in: historicalIds } },
+    { crmFormerAgents: id }, { originalAgent: { $in: aliases, $gt: "" } }, { _id: { $in: historicalIds } },
   ] }).select(contactColumns).lean();
   const linked = leads.flatMap(l => [l.registrationUserId, l.clientId]).filter(Boolean);
   const users = await User.find({ $or: [

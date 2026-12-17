@@ -7,6 +7,7 @@ const Staff = require("../models/AdminAccount");
 const { rememberAgents } = require("./crmContactPrivacy");
 const { activeStaff, asId, availableBank, CrmError, dubaiDay, ensureCrmIndexes, insertNew, staffFilter } = require("./crm.service");
 const { SRI_LANKA, countryDesks, mainDesk, deskOf } = require("./crmDeskScope");
+const { invalidateLeadSnapshots } = require("./crmLeadSnapshots");
 const { callingMembershipChange } = require("./crmTargetRoster");
 
 function deskPhone(value, desk) {
@@ -105,7 +106,12 @@ async function importDeskLeads(desk, agentId, rows, source = "file", { moveIndia
       status: "new", lastOutcome: null, followUpAt: null, clientId: null, registrationUserId: null,
       registeredAt: null, accountOpened: { $ne: true }, "dialRequest.state": { $ne: "pending" },
     }, { $set: { crmDesk: desk, manualDistributionOnly: false, assignedTo: id, assignedAt: id ? at : null } }) : { modifiedCount: 0 };
+    if (moved) {
+      invalidateLeadSnapshots(null);
+      invalidateLeadSnapshots(desk);
+    }
     const imported = operations.length ? await insertNew(Lead, operations) : 0;
+    if (imported) invalidateLeadSnapshots(desk);
     const phones = [...seen];
     const [assigned, otherDesk] = phones.length ? await Promise.all([
       id ? Lead.countDocuments({ leadId: { $in: operations.map(item => item.updateOne.update.$setOnInsert.leadId) }, crmDesk: desk, assignedTo: id }) : 0,

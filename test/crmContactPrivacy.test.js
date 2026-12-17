@@ -43,6 +43,10 @@ test("old CRM evidence is reconciled with current ownership, including linked re
     assert.deepEqual(filter.assignedTo.$nin, [null, old]);
     assert.ok(filter.$or.some(f => f.crmFormerAgents === old));
     assert.ok(filter.$or.some(f => f._id?.$in.includes(leadId)));
+    const aliasMatch = filter.$or.find(f => f.originalAgent).originalAgent;
+    assert.deepEqual(aliasMatch, { $in: ["example agent", "staff@example.invalid"], $gt: "" });
+    const [, index] = Lead.schema.indexes().find(([key]) => key.originalAgent === 1);
+    assert.deepEqual(index.partialFilterExpression, { originalAgent: { $gt: "" } });
     return chain([{ _id: leadId, registrationUserId: userId, phone: "+" + digits }]);
   });
   t.mock.method(User, "find", filter => {

@@ -3,6 +3,7 @@ const { createHash, randomUUID } = require("node:crypto");
 const mongoose = require("mongoose");
 const { canAssignCrm } = require("./adminPolicy");
 const { SRI_LANKA, countryDesks, countryDeskIds, isCountryDesk, mainDesk, deskOf, deskFilter, canViewDeskReports, canAssignSriLankaLeads, canManageSriLankaLeadData } = require("./crmDeskScope");
+const { teamBankSnapshots, summaryQueryOptions, invalidateLeadSnapshots } = require("./crmLeadSnapshots");
 const Lead = require("../models/CrmLead");
 const Call = require("../models/CrmCall");
 const AssignmentLock = require("../models/CrmAssignmentLock");
@@ -300,6 +301,7 @@ async function importLeads(rows, reserve = false, { preserveSource = false } = {
   }
   if (!operations.length) return { imported: 0, duplicates, rejected };
   const imported = await insertNew(Lead, operations);
+  if (imported) invalidateLeadSnapshots(null);
   const emailsAdded = await fillMissingLeadEmails(Array.from(importEmails, ([phone, email]) => ({ phone, email })), mainDesk);
   return { imported, duplicates: duplicates + operations.length - imported, rejected, ...(emailsAdded ? { emailsAdded } : {}) };
 }
@@ -504,7 +506,12 @@ async function distribute(desk = null) {
   }
 }
 
-async function dataBankCounts(assignedTo = null, session, desk = null) {
+function dataBankCounts(assignedTo = null, session, desk = null) {
+  if (assignedTo || session) return countDataBank(assignedTo, session, desk);
+  return teamBankSnapshots.read(desk, () => countDataBank(null, undefined, desk));
+}
+
+async function countDataBank(assignedTo, session, desk) {
   const facets = {
     remarks: [{ $group: { _id: { $ifNull: ["$lastOutcome", ""] }, count: { $sum: 1 } } }],
     registrations: [{ $match: registeredLeadFilter }, { $count: "count" }],
@@ -519,7 +526,7 @@ async function dataBankCounts(assignedTo = null, session, desk = null) {
       { $group: { _id: null, available: { $sum: 1 }, reserved: { $sum: { $cond: [{ $eq: ["$manualDistributionOnly", true] }, 1, 0] } } } },
     ];
   }
-  const query = Lead.aggregate([...pipeline, { $facet: facets }]);
+  const query = Lead.aggregate([...pipeline, { $facet: facets }], !assignedTo && !session ? summaryQueryOptions : undefined);
   const [counts] = await (session ? query.session(session) : query);
   const byRemark = new Map(counts.remarks.map(row => [row._id, row.count]));
   const summary = {

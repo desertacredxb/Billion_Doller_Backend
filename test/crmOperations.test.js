@@ -4,8 +4,10 @@ const { credit, monthlyTotals } = require("../services/crmCallPay.service");
 const { summarize } = require("../services/crmAttendance.service");
 const { assign, distributionStaff, limits, validate } = require("../services/crmDistribution.service");
 const { mainDesk } = require("../services/crmDeskScope");
+const { invalidateLeadSnapshots } = require("../services/crmLeadSnapshots");
 
 test("team reporting includes unmapped callers and separates attempts, answered calls and unique pickups", async t => {
+  t.after(() => invalidateLeadSnapshots(null));
   const { followUpReport, staffFilter, unassignedFilter } = require("../services/crm.service");
   const Staff = require("../models/AdminAccount");
   const Call = require("../models/CrmCall");
@@ -47,6 +49,47 @@ test("team reporting includes unmapped callers and separates attempts, answered 
   assert.deepEqual(agents.map(a => [a.name, a.verified, a.connected, a.uniqueConnected, a.dialerMapped, a.providerReported]), [
     ["Caller A", 9, 6, 1, false, false], ["Caller B", 0, 0, 0, false, false],
   ]);
+});
+
+test("bulk lead source totals share bounded queries and refresh after a committed stock change", async t => {
+  const { sources } = require("../services/crmDistribution.service");
+  const Lead = require("../models/CrmLead");
+  t.after(() => {
+    invalidateLeadSnapshots(null);
+    invalidateLeadSnapshots("sri_lanka");
+  });
+  let finishIndia;
+  let reads = 0;
+  let now = 0;
+  t.mock.method(Date, "now", () => now);
+  const firstStock = [{ _id: "Fixture", count: 20 }];
+  const latestStock = [{ _id: "Fixture", count: 5 }];
+  const sriLankaStock = [{ _id: "Sri Lanka fixture", count: 9 }];
+  t.mock.method(Lead, "aggregate", (pipeline, options) => {
+    reads++;
+    assert.equal(options.timeoutMS, 20_000);
+    if (pipeline[0].$match.crmDesk === "sri_lanka") return Promise.resolve(sriLankaStock);
+    assert.deepEqual(pipeline[0].$match.crmDesk, mainDesk.crmDesk);
+    if (reads === 1) return new Promise(resolve => { finishIndia = resolve; });
+    return Promise.resolve(latestStock);
+  });
+
+  const first = sources(null), duplicate = sources(null);
+  await Promise.resolve();
+  assert.equal(reads, 1);
+  assert.deepEqual(await sources("sri_lanka"), sriLankaStock);
+  invalidateLeadSnapshots(null);
+  const refreshed = sources(null);
+  await Promise.resolve();
+  assert.equal(reads, 2);
+  finishIndia(firstStock);
+  assert.deepEqual(await Promise.all([first, duplicate, refreshed]), [firstStock, firstStock, latestStock]);
+  assert.deepEqual(await sources(null), latestStock);
+  assert.deepEqual(await sources("sri_lanka"), sriLankaStock);
+  assert.equal(reads, 3);
+  now = 30_000;
+  assert.deepEqual(await sources(null), latestStock);
+  assert.equal(reads, 4);
 });
 
 test("a single call must meet the talk-time minimum before its customer can earn target credit", async t => {
@@ -213,6 +256,7 @@ test("staff stock, pending calls and remark lists use the signed-in caller's ass
 });
 
 test("team data bank grant opens all lead stocks, filtered records and history while keeping the personal calling identity", async t => {
+  t.after(() => invalidateLeadSnapshots(null));
   const { overview, listLeads, history } = require("../services/crm.service");
   const Staff = require("../models/AdminAccount");
   const Lead = require("../models/CrmLead");

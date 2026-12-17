@@ -74,6 +74,33 @@ test("admin access requires a signed administrator namespace and current server-
   assert.equal(req.principal.isAdmin, true);
 });
 
+test("session checks retry one primary election and still validate the current administrator record", async () => {
+  const req = { method: "GET", originalUrl: "/api/auth/admin/session", user: {
+    kind: "admin", email: "admin@example.invalid", iss: "bdfx-auth", aud: "bdfx-admin", sub: otherId, version: 2,
+  } };
+  const error = (name, cause) => Object.assign(new Error(name), { name, cause });
+  const selecting = error("MongoOperationTimeoutError", error("MongoServerSelectionError"));
+  async function verify(responses, request = req, res = response()) {
+    let attempts = 0, passed = false, failure;
+    const access = createAccessControl({ admins: { findOne: async (filter, projection, options) => {
+      assert.deepEqual(filter, { _id: otherId, email: "admin@example.invalid", authVersion: 2 });
+      if (request.originalUrl === req.originalUrl) assert.equal(options.timeoutMS, 6000);
+      const result = responses[attempts++];
+      if (result instanceof Error) throw result;
+      return result;
+    } } });
+    await access.principal(request, res, issue => { failure = issue; passed = !issue; });
+    return { attempts, passed, failure, status: res.code };
+  }
+  const manager = { _id: otherId, email: "admin@example.invalid", enabled: true, role: "manager", invitedBy: ownerId, permissions: ["crm"] };
+  assert.deepEqual(await verify([selecting, manager]), { attempts: 2, passed: true, failure: undefined, status: 200 });
+  assert.deepEqual(await verify([selecting, null]), { attempts: 2, passed: false, failure: undefined, status: 401 });
+  assert.equal((await verify([selecting, selecting])).attempts, 2);
+  assert.equal((await verify([error("MongoWaitQueueTimeoutError"), manager])).attempts, 1);
+  assert.equal((await verify([selecting, manager], { ...req, originalUrl: "/api/crm/leads" })).attempts, 1);
+  assert.equal((await verify([selecting, manager], req, { ...response(), destroyed: true })).attempts, 1);
+});
+
 test("profile owner checks reject other emails and object/operator payloads", () => {
   const principal = { id: ownerId, email: "client@example.invalid", isAdmin: false };
   for (const email of ["other@example.invalid", { $ne: null }, undefined]) {

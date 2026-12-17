@@ -41,5 +41,6 @@ schema.index({ assignedTo: 1, status: 1, followUpAt: 1, createdAt: 1 });
 schema.index({ crmDesk: 1, assignedTo: 1, status: 1 });
 schema.index({ assignmentPending: 1, assignedTo: 1, status: 1, createdAt: 1 });
 schema.index({ assignmentPending: 1, assignedTo: 1, status: 1, registeredAt: -1, createdAt: 1, _id: 1 });
+schema.index({ originalAgent: 1 }, { partialFilterExpression: { originalAgent: { $gt: "" } } });
 
 module.exports = mongoose.model("CrmLead", schema);
