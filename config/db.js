@@ -6,9 +6,9 @@ mongoose.set("bufferCommands", false); // 🚀 prevents 10s buffering
 
 const connectionErrors = new Set([
   "MongooseServerSelectionError", "MongoServerSelectionError", "MongoNetworkError",
-  "MongoNetworkTimeoutError", "MongoNotConnectedError", "MongoTopologyClosedError",
+  "MongoNetworkTimeoutError", "MongoNotConnectedError", "MongoTopologyClosedError", "MongoWaitQueueTimeoutError",
 ]);
-const primaryUnavailable = new Set(["NotWritablePrimary", "PrimarySteppedDown", "ShutdownInProgress"]);
+const primaryUnavailable = new Set(["NotWritablePrimary", "PrimarySteppedDown", "ShutdownInProgress", "WriteConcernFailed", "WriteConcernTimeout"]);
 
 function isDatabaseUnavailable(error) {
   return connectionErrors.has(error?.name) || primaryUnavailable.has(error?.codeName);

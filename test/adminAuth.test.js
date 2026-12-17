@@ -39,7 +39,7 @@ function fixture() {
   const call = async (method, body) => {
     const res = response(); await controller[method]({ body }, res, error => { throw error; }); return res;
   };
-  return { state, call };
+  return { state, call, admins };
 }
 
 test("unconfigured email cannot enroll an administrator or send an email", async () => {
@@ -119,6 +119,35 @@ test("managers receive their own sign-in code and cannot sign in after access is
   assert.equal(f.state.sent.length, count);
 });
 
+test("a valid CRM staff sign-in returns its credentials while attendance storage is delayed", async t => {
+  const f = fixture();
+  f.state.admin = { _id: "111111111111111111111111", email: "caller@example.invalid", role: "manager", invitedBy: "222222222222222222222222",
+    enabled: true, permissions: ["crm"], authVersion: 3, passwordHash: await bcrypt.hash("a-test-password-123", 4) };
+  const request = await f.call("requestCode", { email: f.state.admin.email, password: "a-test-password-123" });
+  let rejectAttendance;
+  let markAttendanceStarted;
+  const attendanceStarted = new Promise(resolve => { markAttendanceStarted = resolve; });
+  t.mock.method(require("../services/crmAttendance.service"), "checkIn", () => new Promise((_resolve, reject) => {
+    rejectAttendance = reject;
+    markAttendanceStarted();
+  }));
+  t.mock.method(console, "warn", () => {});
+  const res = response();
+  const controller = createController({ admins: f.admins, now: () => now });
+  const pending = controller.verifyCode({ body: { challengeId: request.data.challengeId, code: "123456" } }, res, error => { throw error; });
+  await attendanceStarted;
+  try {
+    assert.equal(res.data.user.role, "manager");
+    const session = jwt.verify(res.data.crmSession.token, process.env.JWT_SECRET, { audience: "bdfx-crm" });
+    assert.equal(session.version, 4);
+    assert.equal(f.state.admin.challengeId, undefined);
+  } finally {
+    rejectAttendance(Object.assign(new Error("Database unavailable"), { name: "MongoServerSelectionError" }));
+    await pending;
+  }
+  assert.equal(res.code, 200);
+});
+
 test("a new owner email revokes the legacy arbitrary address without allowing the legacy account to enroll as a manager", async () => {
   const f = fixture();
   f.state.admin = { _id: "111111111111111111111111", email: "admin@example.invalid", authVersion: 0 };
@@ -165,7 +194,7 @@ test("trusted administrator activity renews the authorized scopes while preservi
   const user = { id: "111111111111111111111111", email: "caller@example.invalid", isAdmin: true, adminRole: "manager", permissions: ["crm"] };
   const issued = issueAdminSession(user.id, user.email, 4, current - 7110, current - 7110, true);
   const renewedAt = [];
-  t.mock.method(attendance, "extendExpiry", async (id, version, deadline) => renewedAt.push([id, version, +deadline]));
+  t.mock.method(attendance, "recordExpiry", (id, version, deadline) => renewedAt.push([id, version, +deadline]));
   const controller = createController({ now: () => new Date(current * 1000) });
   assert.equal(permissionForRequest({ originalUrl: "/api/auth/admin/session/activity", method: "POST" }), "session");
   const request = { headers: { authorization: "Bearer " + issued.token }, baseUrl: "/api/auth", path: "/admin/session/activity", method: "POST",
