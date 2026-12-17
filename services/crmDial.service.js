@@ -52,8 +52,10 @@ async function claimDialPadNumber(phone, assignedTo, request, available) {
 async function dialNumber(principal, value, key, browserUser) {
   if (privateContactsEnabled(principal)) throw new CrmError(403, "Call from an assigned CRM record.");
   if (typeof browserUser !== "string" || !browserUser) throw new CrmError(400, "Connect your assigned CRM headset.");
-  const phone = typeof value === "string" && value.length <= 50 && identity.normalizePhone(value);
-  if (!phone) throw new CrmError(400, "Enter a valid phone number with country code.");
+  const entered = typeof value === "string" && value.length <= 50 ? value.trim() : "";
+  const digits = entered.replace(/[\s().-]/g, "");
+  const phone = identity.normalizePhone(/^0?[6-9]\d{9}$/.test(digits) ? "+91" + digits.slice(-10) : entered);
+  if (!phone) throw new CrmError(400, "Enter a valid Indian mobile number or include the country code.");
   if (phone.startsWith("+971")) throw new CrmError(409, "UAE numbers are excluded from CRM calling.");
   return startDial(principal, { phone }, key, browserUser);
 }
