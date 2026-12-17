@@ -172,6 +172,28 @@ test("private 9ance calling accepts only an assigned CRM record and keeps the de
   assert.equal(call.mock.callCount(), 1);
 });
 
+test("India dial pad supplies the national dialing code and respects explicit country codes", async t => {
+  const { dialNumber } = require("../services/crmDial.service");
+  const sip = "fixture-line";
+  t.mock.method(Staff, "findOne", () => query({ ...staff, crmIndiaVoiceSipUser: sip }));
+  t.mock.method(indiaVoice, "configured", () => true);
+  t.mock.method(indiaVoice, "requestCall", () => assert.fail("browser dialing must not send a callback"));
+  const selected = [];
+  t.mock.method(Lead, "findOneAndUpdate", filter => {
+    selected.push(filter.phone);
+    return query({ phone: filter.phone });
+  });
+  const mobile = "+916777612345", international = "+6777612345";
+  const enter = value => dialNumber({ id }, value, key, sip);
+  assert.deepEqual(await enter("67776 12345"), { phone: mobile });
+  assert.deepEqual(await enter("0 (67776) 12345"), { phone: mobile });
+  assert.deepEqual(await enter("+91 67776 12345"), { phone: mobile });
+  assert.deepEqual(await enter("+677 7612345"), { phone: international });
+  assert.deepEqual(await enter("00677 7612345"), { phone: international });
+  await assert.rejects(enter("677761234x"), { status: 400 });
+  assert.deepEqual(selected, [mobile, mobile, mobile, international, international]);
+});
+
 test("CRM dial pad claims a new or distributable number and reserves the call in the same write", async t => {
   const { dialNumber, endBrowserDial } = require("../services/crmDial.service");
   const User = require("../models/User");
