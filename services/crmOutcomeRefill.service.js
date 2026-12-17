@@ -25,18 +25,38 @@ async function allocate(eventKey, requester, session) {
 }
 
 async function saveOutcome(principal, id, body) {
-  await ensureCrmIndexes(Call);
+  let stage = "index check";
   const save = () => mongoose.connection.transaction(async session => {
+    stage = "outcome write";
     const result = await recordOutcome(principal, id, body, session);
+    stage = "lead refill";
     const replacement = await allocate("outcome:" + body.requestId, principal.id, session);
-    if (principal.adminRole === "owner") return { ...result, refreshQueue: true, replacement };
-    const myDataBank = await dataBankCounts(asId(principal.id), session, deskOf(principal));
-    return { ...result, refreshQueue: true, replacement, myDataBank };
+    stage = "commit";
+    return { ...result, refreshQueue: true, replacement };
   });
-  try { return await save(); }
-  catch (error) {
-    if (error.code !== 11000) throw error;
-    return save(); // A concurrent retry may have just inserted the same outcome key.
+  let saved;
+  try {
+    await ensureCrmIndexes(Call);
+    try { saved = await save(); }
+    catch (error) {
+      if (error.code !== 11000) throw error;
+      saved = await save(); // A concurrent retry may have just inserted the same outcome key.
+    }
+  } catch (error) {
+    if (error.name === "MongoInvalidArgumentError") {
+      const frames = String(error.stack || "").split("\n").slice(1, 7)
+        .map(line => line.match(/(?:mongodb|mongoose|services)\/[\w/.-]+\.js:\d+:\d+/)?.[0]).filter(Boolean);
+      console.error("CRM outcome database error:", stage, ...frames);
+    }
+    throw error;
+  }
+  if (principal.adminRole === "owner") return saved;
+  try {
+    return { ...saved, myDataBank: await dataBankCounts(asId(principal.id), undefined, deskOf(principal)) };
+  } catch (error) {
+    // The remark and refill are committed. The CRM can refresh its counts separately.
+    console.warn("CRM data bank counts unavailable after outcome save:", error.name || "Error");
+    return saved;
   }
 }
 
