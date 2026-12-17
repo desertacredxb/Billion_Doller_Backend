@@ -140,4 +140,13 @@ async function markBrowserAttempt(principal, phone, requestId) {
   }, { $set: { status: "worked" } });
 }
 
-module.exports = { dial, dialNumber, markBrowserAttempt };
+async function endBrowserDial(principal, phone, requestId) {
+  assertRequestId(requestId);
+  if (typeof phone !== "string" || !/^\+[1-9]\d{6,14}$/.test(phone)) throw new CrmError(400, "Invalid dialed number.");
+  await Lead.updateOne({
+    ...mainDesk, phone, "dialRequest.agent": asId(principal.id), "dialRequest.key": requestId,
+    "dialRequest.provider": "9ance", "dialRequest.state": "pending",
+  }, { $set: { "dialRequest.state": "completed" } });
+}
+
+module.exports = { dial, dialNumber, markBrowserAttempt, endBrowserDial };

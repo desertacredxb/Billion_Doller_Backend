@@ -173,7 +173,7 @@ test("private 9ance calling accepts only an assigned CRM record and keeps the de
 });
 
 test("CRM dial pad claims a new or distributable number and reserves the call in the same write", async t => {
-  const { dialNumber } = require("../services/crmDial.service");
+  const { dialNumber, endBrowserDial } = require("../services/crmDial.service");
   const User = require("../models/User");
   const phone = "+12025550101", sip = "fixture-line", other = "333333333333333333333333";
   t.mock.method(Staff, "findOne", () => query({ ...staff, crmIndiaVoiceSipUser: sip }));
@@ -187,6 +187,15 @@ test("CRM dial pad claims a new or distributable number and reserves the call in
   });
   t.mock.method(Lead, "findOne", filter =>
     query(record && (filter.assignedTo === undefined || record.assignedTo === String(filter.assignedTo)) ? record : null));
+  t.mock.method(Lead, "updateOne", async (filter, update) => {
+    assert.equal(filter.phone, phone);
+    assert.equal(filter["dialRequest.provider"], "9ance");
+    if (filter["dialRequest.key"] === record.dialRequest.key &&
+        String(filter["dialRequest.agent"]) === String(record.dialRequest.agent) &&
+        filter["dialRequest.state"] === record.dialRequest.state) {
+      record.dialRequest.state = update.$set["dialRequest.state"];
+    }
+  });
   t.mock.method(Lead, "findOneAndUpdate", (filter, update, options) => {
     assert.equal(filter.phone, phone);
     const change = update.$set.dialRequest;
@@ -242,8 +251,15 @@ test("CRM dial pad claims a new or distributable number and reserves the call in
   assert.equal(record.assignedTo, id);
   await assert.rejects(enter(id, phone), { status: 409 });
   const second = "248adc6a-57d4-4c08-9b92-f17824860fc2";
-  record.dialRequest = { ...record.dialRequest, state: "completed" };
+  await endBrowserDial({ id: other }, phone, key);
+  assert.equal(record.dialRequest.state, "pending");
+  await endBrowserDial({ id }, phone, key);
+  assert.equal(record.dialRequest.state, "completed");
+  await assert.rejects(enter(id, phone), { status: 409 });
   assert.deepEqual(await enter(id, phone, second), { phone });
+  await endBrowserDial({ id }, phone, key);
+  assert.equal(record.dialRequest.state, "pending");
+  assert.equal(record.dialRequest.key, second);
   assert.equal(newLeads, 1);
   record = { phone, status: "new", source: "Upload", assignedTo: null };
   assert.deepEqual(await enter(id, phone), { phone });
