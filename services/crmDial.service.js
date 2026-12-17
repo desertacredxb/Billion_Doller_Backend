@@ -140,13 +140,22 @@ async function markBrowserAttempt(principal, phone, requestId) {
   }, { $set: { status: "worked" } });
 }
 
-async function endBrowserDial(principal, phone, requestId) {
+const browserDialEndKinds = new Set(["sip_reject", "remote_hangup", "local_hangup", "invite_failed", "transport_lost", "other"]);
+
+async function endBrowserDial(principal, phone, requestId, disposition) {
   assertRequestId(requestId);
   if (typeof phone !== "string" || !/^\+[1-9]\d{6,14}$/.test(phone)) throw new CrmError(400, "Invalid dialed number.");
-  await Lead.updateOne({
+  const result = await Lead.updateOne({
     ...mainDesk, phone, "dialRequest.agent": asId(principal.id), "dialRequest.key": requestId,
     "dialRequest.provider": "9ance", "dialRequest.state": "pending",
   }, { $set: { "dialRequest.state": "completed" } });
+  if (!result?.modifiedCount || !browserDialEndKinds.has(disposition?.kind)) return;
+  const { kind, sip, q850, sipAnswered, registrationLost } = disposition;
+  console.info("BDFX 9ance browser call ended", JSON.stringify({
+    kind, sipAnswered: sipAnswered === true, registrationLost: registrationLost === true,
+    ...(Number.isInteger(sip) && sip >= 300 && sip <= 699 && { sip }),
+    ...(Number.isInteger(q850) && q850 >= 1 && q850 <= 127 && { q850 }),
+  }));
 }
 
 module.exports = { dial, dialNumber, markBrowserAttempt, endBrowserDial };
