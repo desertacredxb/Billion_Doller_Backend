@@ -168,5 +168,17 @@ const posts = [
 <p>Repeat the calculation with the values you copied. Your note can say how far apart the extremes were and where the interval opened and closed. To answer which extreme came first, you would need more detail than these four values provide. For another exercise, see <a href="/education">BDFX Education</a>.</p>
 <p><a href="https://www.metatrader5.com/en/terminal/help/charts_analysis/charts">MetaQuotes guide to viewing precise values on a chart</a></p>`,
   },
+  {
+    "slug": "check-bid-and-ask-price-alerts-in-mt5",
+    "title": "Which price set off your MT5 alert?",
+    "category": "MetaTrader 5",
+    "tags": [
+      "price alerts",
+      "bid and ask",
+      "demo account"
+    ],
+    "shortDescription": "Use two sample quotes to predict when a desktop MT5 alert will sound, then set up one alert on a demo account.",
+    "content": "<p>Imagine you want a sound when the bid for a currency pair rises above 1.08500. You glance at Market Watch, see 1.08504 and wonder why the terminal is quiet. Before changing the alert, check the heading above that number. The bid and the ask can sit on opposite sides of your threshold at the same moment.</p>\n<h2>Predict the result on paper</h2>\n<p>Draw two columns labelled Bid and Ask. On the first line write 1.08492 and 1.08504. On the second line write 1.08501 and 1.08513. These are invented snapshots of the same symbol. Circle every value above 1.08500. Now cover the Ask column with your hand. Which line still has a circle? Only the second line meets your bid condition. An alert watching the ask would already qualify on the first line.</p>\n<h2>Build one alert on a demo terminal</h2>\n<p>In desktop MT5, open the Alerts tab of the Toolbox and press Insert. Choose a symbol you can see in Market Watch, including its exact suffix. Select the sound action, choose the condition <strong>Bid &gt;</strong> and enter a threshold suited to the prices displayed for that demo symbol. Read the condition aloud before saving it. “Greater than” also matters when the bid lands exactly on the threshold. Equality alone does not satisfy this condition.</p>\n<h2>Record what you can verify</h2>\n<p>Write down the symbol, quote side, threshold and observation time. If you hear the alert, record those details before looking at the next quote. A rapidly updating row may already show a different price by the time you read it. If the terminal stays quiet, revisit your saved condition and compare it with the correct column. You can finish the exercise using the paper example even if the live demo quote never crosses your level.</p>\n<p>Remove the practice alert when you finish so a later sound has a clear meaning. For more exercises, visit <a href=\"/education\">BDFX Education</a>.</p>\n<p><a href=\"https://www.metatrader5.com/en/terminal/help/trading/performing_deals\">MetaQuotes desktop guide to configuring alerts</a></p>"
+  },
 ];
 module.exports = posts.map(post => ({ ...post, author: "Billion Dollar FX", coverImage: "https://www.billiondollarfx.com/social-card.png", coverAlt: `Billion Dollar FX learning guide: ${post.title}`, faqs: [], allowComments: false }));
