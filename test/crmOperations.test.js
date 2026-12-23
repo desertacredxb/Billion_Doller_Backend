@@ -97,7 +97,7 @@ test("a single call must meet the talk-time minimum before its customer can earn
   const { confirmedCounts } = require("../services/crmConnected.service");
   const start = new Date("2026-12-12T20:00:00Z"), end = new Date("2026-12-13T20:00:00Z");
   t.mock.method(Call, "aggregate", async pipeline => {
-    const [{ $match }, , { $project }, { $group: byPhone }, , { $group: byDay }] = pipeline;
+    const [{ $match }, , , { $project }, { $group: byPhone }, , { $group: byDay }] = pipeline;
     assert.equal($match.connected, true);
     assert.equal(Object.hasOwn($match, "talkSeconds"), false);
     assert.deepEqual($project.meetsTalkMinimum, {

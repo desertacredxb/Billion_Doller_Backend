@@ -1,5 +1,6 @@
 const Call = require("../models/CrmCall");
 const Lead = require("../models/CrmLead");
+const RemovedLead = require("../models/CrmRemovedLead");
 const { SRI_LANKA } = require("./crmDeskScope");
 const target = 90;
 const minimumTalkSeconds = 40;
@@ -18,10 +19,12 @@ async function confirmedCounts(start, end, ids, accountAliases = [], desk) {
         { customerAnsweredAt: range }, { customerAnsweredAt: null, occurredAt: range },
       ] } },
       { $lookup: { from: Lead.collection.name, localField: "lead", foreignField: "_id", as: "leadRow", pipeline: [{ $project: { phone: 1 } }] } },
+      // Leads moved to Mondus still count under their own number, here and in call pay.
+      { $lookup: { from: RemovedLead.collection.name, localField: "lead", foreignField: "_id", as: "removedRow", pipeline: [{ $project: { phone: 1 } }] } },
       { $project: {
         agent,
         day: { $dateToString: { date: { $ifNull: ["$customerAnsweredAt", "$occurredAt"] }, timezone: "Asia/Dubai", format: "%Y-%m-%d" } },
-        phone: { $ifNull: ["$customerPhone", { $arrayElemAt: ["$leadRow.phone", 0] }, ""] },
+        phone: { $ifNull: ["$customerPhone", { $arrayElemAt: ["$leadRow.phone", 0] }, { $arrayElemAt: ["$removedRow.phone", 0] }, ""] },
         meetsTalkMinimum: { $and: [{ $isNumber: "$talkSeconds" }, { $gte: ["$talkSeconds", minimumTalkSeconds] }] },
       } },
       { $group: { _id: { agent: "$agent", day: "$day", phone: "$phone" }, calls: { $sum: 1 },
