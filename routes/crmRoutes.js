@@ -5,6 +5,7 @@ const access = require("../middleware/accessControl");
 const crm = require("../services/crm.service");
 const mondusImport = require("../services/mondusImport");
 const { exportIndiaLeads } = require("../services/crmIndiaExport.service");
+const { removalSummary, removeIndiaLeads, restoreIndiaLeads } = require("../services/crmIndiaRemoval.service");
 const clientAssignments = require("../services/crmClientAssignment");
 const refills = require("../services/crmOutcomeRefill.service");
 const referrals = require("../services/crmIbClients.service");
@@ -172,6 +173,21 @@ router.post("/india-export", access.owner, run(async (req, res) => {
   const result = await exportIndiaLeads(req.body?.after);
   req.auditEvent = "crm:india-leads-exported";
   res.set("Cache-Control", "no-store").json(result);
+}));
+router.get("/india-removal", access.owner, run(async (req, res) => {
+  res.set("Cache-Control", "no-store").json(await removalSummary());
+}));
+router.post("/india-removal", access.owner, run(async (req, res) => {
+  const result = await removeIndiaLeads(req.body);
+  req.auditEvent = "crm:india-leads-removed";
+  req.auditDetails = { leads: result.moved };
+  res.json(result);
+}));
+router.post("/india-removal/restore", access.owner, run(async (req, res) => {
+  const result = await restoreIndiaLeads(req.body);
+  req.auditEvent = "crm:india-leads-restored";
+  req.auditDetails = { leads: result.moved };
+  res.json(result);
 }));
 
 router.post("/import", leadDataAccess, run(async (req, res) => {

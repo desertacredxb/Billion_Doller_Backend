@@ -36,10 +36,14 @@ function row(lead) {
   };
 }
 
-async function exportIndiaLeads(after) {
+function assertIndiaCursor(after) {
   if (after !== undefined && (typeof after !== "string" || !/^\+91\d{1,13}$/.test(after))) {
     throw new CrmError(400, "Invalid export cursor.");
   }
+}
+
+async function exportIndiaLeads(after) {
+  assertIndiaCursor(after);
   const phone = after ? { $gt: after, $lt: INDIA.$lt } : INDIA;
   const [leads, total] = await Promise.all([
     Lead.find({ phone }).sort({ phone: 1 }).limit(BATCH + 1).select(columns).lean(),
@@ -49,4 +53,4 @@ async function exportIndiaLeads(after) {
   return { rows: page.map(row), next: leads.length > BATCH ? page.at(-1).phone : null, ...(after ? {} : { total }) };
 }
 
-module.exports = { BATCH, exportIndiaLeads };
+module.exports = { BATCH, INDIA, assertIndiaCursor, exportIndiaLeads };
