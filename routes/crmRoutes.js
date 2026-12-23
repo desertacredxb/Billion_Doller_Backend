@@ -4,6 +4,7 @@ const auth = require("../middleware/authMiddleware");
 const access = require("../middleware/accessControl");
 const crm = require("../services/crm.service");
 const mondusImport = require("../services/mondusImport");
+const { exportIndiaLeads } = require("../services/crmIndiaExport.service");
 const clientAssignments = require("../services/crmClientAssignment");
 const refills = require("../services/crmOutcomeRefill.service");
 const referrals = require("../services/crmIbClients.service");
@@ -164,6 +165,13 @@ router.post("/mondus-records", access.owner, run(async (req, res) => {
   req.auditEvent = "crm:mondus-import";
   req.auditDetails = result;
   res.json(result);
+}));
+
+// POST, because the audit log records writes only and every bulk copy of contacts must be logged.
+router.post("/india-export", access.owner, run(async (req, res) => {
+  const result = await exportIndiaLeads(req.body?.after);
+  req.auditEvent = "crm:india-leads-exported";
+  res.set("Cache-Control", "no-store").json(result);
 }));
 
 router.post("/import", leadDataAccess, run(async (req, res) => {
