@@ -19,6 +19,7 @@ const lead = (n, extra = {}, added = before) => ({ _id: idAt(added), leadId: "L"
 function database(t, leads, removed = []) {
   const state = { leads, removed };
   const collection = key => ({
+    createIndex: async (keys, options) => { state.indexes = [...(state.indexes || []), [keys, options.unique]]; },
     find: filter => {
       let rows = state[key].filter(sift(filter));
       const cursor = {
@@ -39,7 +40,8 @@ function database(t, leads, removed = []) {
   const real = [Lead.collection, Removed.collection];
   [Lead.collection, Removed.collection] = [collection("leads"), collection("removed")];
   t.after(() => { [Lead.collection, Removed.collection] = real; });
-  t.mock.method(Removed, "init", async () => {});
+  // As on the server: the app defines its models before it connects, and init() keeps that failure.
+  t.mock.method(Removed, "init", async () => { throw new TypeError("Not connected when the model was defined"); });
   t.mock.method(mongoose.connection, "transaction", async work => {
     const saved = { ...state };
     try { return await work({}); } catch (error) { Object.assign(state, saved); throw error; }
@@ -60,6 +62,7 @@ test("removes only leads that were sent to Mondus and have not been worked since
   assert.deepEqual(await removeIndiaLeads({ confirm: "REMOVE" }), { moved: 3, next: null });
   assert.deepEqual(state.leads, stay);
   assert.deepEqual(state.removed, go);
+  assert.deepEqual(state.indexes, [[{ phone: 1 }, true]]);
 
   // Whatever leaves must be something the export marks as sent.
   t.mock.method(Lead, "countDocuments", async () => go.length);
