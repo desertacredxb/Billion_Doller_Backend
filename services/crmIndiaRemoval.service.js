@@ -1,7 +1,7 @@
 const mongoose = require("mongoose");
 const Lead = require("../models/CrmLead");
 const Removed = require("../models/CrmRemovedLead");
-const { CrmError } = require("./crm.service");
+const { CrmError, ensureCrmIndexes } = require("./crm.service");
 const { INDIA, assertIndiaCursor } = require("./crmIndiaExport.service");
 const { mainDesk } = require("./crmDeskScope");
 
@@ -60,8 +60,8 @@ function assertRequest(body, word) {
 
 async function removeIndiaLeads(body) {
   assertRequest(body, "REMOVE");
-  // The unique phone index must exist before the first copy; it cannot be built inside the transaction.
-  await Removed.init();
+  // Creates the collection and its unique phone index before the first copy; neither belongs inside the transaction.
+  await ensureCrmIndexes(Removed);
   return movePage(Lead, Removed, removable(body.after));
 }
 
